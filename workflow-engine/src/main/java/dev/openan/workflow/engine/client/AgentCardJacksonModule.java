@@ -19,6 +19,9 @@
 
 package dev.openan.workflow.engine.client;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -27,6 +30,7 @@ import com.fasterxml.jackson.databind.module.SimpleModule;
 import java.io.IOException;
 import java.util.Map;
 import org.a2aproject.sdk.spec.APIKeySecurityScheme;
+import org.a2aproject.sdk.spec.AgentCardSignature;
 import org.a2aproject.sdk.spec.HTTPAuthSecurityScheme;
 import org.a2aproject.sdk.spec.MutualTLSSecurityScheme;
 import org.a2aproject.sdk.spec.OAuth2SecurityScheme;
@@ -57,6 +61,19 @@ public final class AgentCardJacksonModule extends SimpleModule {
     addDeserializer(SecurityScheme.class, new SecuritySchemeDeserializer());
     addDeserializer(
         org.a2aproject.sdk.spec.SecurityRequirement.class, new SecurityRequirementDeserializer());
+    setMixInAnnotation(AgentCardSignature.class, AgentCardSignatureMixin.class);
+  }
+
+  // The A2A wire field is "protected"; the Java record accessor uses "protectedHeader".
+  private abstract static class AgentCardSignatureMixin {
+    @JsonCreator
+    AgentCardSignatureMixin(
+        @JsonProperty("header") Map<String, Object> header,
+        @JsonProperty("protected") @JsonAlias("protectedHeader") String protectedHeader,
+        @JsonProperty("signature") String signature) {}
+
+    @JsonProperty("protected")
+    abstract String protectedHeader();
   }
 
   /** Deserializes one-of security schemes, accepting both structured and OpenAPI-style shapes. */

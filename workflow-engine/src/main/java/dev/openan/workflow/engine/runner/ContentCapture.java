@@ -162,8 +162,9 @@ public record ContentCapture(int summaryChars, Set<String> outputKeys) {
     return String.join("\n\n", parts);
   }
 
-  /** The Task-T payload of the last response message carrying one, else the plain response text. */
+  /** Prefer Task-T, then response text, then readable text or data from the response parts. */
   static String responseSummary(Map<String, Object> data) {
+    String plain = SensitiveDataRedactor.redact(textOf(data));
     if (data.get("receivedMessages") instanceof List<?> messages) {
       for (int i = messages.size() - 1; i >= 0; i--) {
         if (!(messages.get(i) instanceof ReceivedMessage response)) continue;
@@ -174,15 +175,24 @@ public record ContentCapture(int summaryChars, Set<String> outputKeys) {
         if (taskT.isBlank()) {
           taskT =
               response.artifacts().stream()
+                  .filter(artifact -> artifact.metadata() != null)
                   .map(artifact -> displayText(artifact.metadata().get(A2ATExtension.TASK_T.uri())))
                   .filter(value -> !value.isBlank())
                   .distinct()
                   .collect(Collectors.joining("\n\n"));
         }
         if (!taskT.isBlank()) return taskT;
+        if (plain.isBlank()) {
+          plain =
+              response.outputs().stream()
+                  .map(ContentCapture::displayText)
+                  .filter(value -> !value.isBlank())
+                  .distinct()
+                  .collect(Collectors.joining("\n\n"));
+        }
       }
     }
-    return SensitiveDataRedactor.redact(textOf(data));
+    return plain;
   }
 
   private static String displayText(Object value) {
