@@ -26,6 +26,7 @@ import dev.openan.workflow.engine.model.RouteDecision;
 import dev.openan.workflow.engine.model.RouteRequest;
 import dev.openan.workflow.engine.model.TaskRequest;
 import dev.openan.workflow.engine.model.TaskResult;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 
@@ -65,6 +66,16 @@ public interface ControlPoint {
   default CompletableFuture<NegotiationReply> onNegotiation(NegotiationRequest request) {
     return CompletableFuture.failedFuture(
         new IllegalStateException("onNegotiation handler is required"));
+  }
+
+  /** Returns a known terminal workflow automation state, or an empty Optional when unknown. */
+  default Optional<Boolean> workflowAutomated(boolean success) {
+    return Optional.empty();
+  }
+
+  /** Returns a known terminal step automation state, or an empty Optional when unknown. */
+  default Optional<Boolean> stepAutomated(String stepName, boolean success) {
+    return Optional.empty();
   }
 
   /** Independent registration; omitted callbacks retain the documented defaults. */

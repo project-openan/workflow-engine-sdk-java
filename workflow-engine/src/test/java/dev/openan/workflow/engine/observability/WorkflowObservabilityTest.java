@@ -55,6 +55,29 @@ import org.mockito.ArgumentCaptor;
 class WorkflowObservabilityTest {
 
   @Test
+  void terminalAutomationStateIsReportedOnWorkflowAndStepSignals() {
+    Observability observe = mock(Observability.class);
+    ObservationSpan workflowSpan = mock(ObservationSpan.class);
+    ObservationSpan stepSpan = mock(ObservationSpan.class);
+    when(observe.trace(eq("workflow"), eq(SignalKind.INTERNAL), anyMap())).thenReturn(workflowSpan);
+    when(observe.trace(eq("step.diagnose"), eq(SignalKind.INTERNAL), anyMap(), eq(workflowSpan)))
+        .thenReturn(stepSpan);
+    var telemetry = new WorkflowObservability(observe, new Workflow(), "execution-test");
+    var step = telemetry.startStep(WorkflowStep.builder().name("diagnose").build(), 0);
+    telemetry.finishStep(step, true, null, false);
+    telemetry.finishWorkflow(true, null, false);
+    ArgumentCaptor<Map<String, Object>> stepAttrs = mapCaptor();
+    verify(stepSpan).attributes(stepAttrs.capture());
+    assertEquals(false, stepAttrs.getValue().get("workflow.step.automated"));
+    ArgumentCaptor<Map<String, Object>> workflowAttrs = mapCaptor();
+    verify(workflowSpan).attributes(workflowAttrs.capture());
+    assertEquals(false, workflowAttrs.getValue().get("workflow.automated"));
+    ArgumentCaptor<Map<String, Object>> metricAttrs = mapCaptor();
+    verify(observe).metric(eq("workflow.count"), eq(1), metricAttrs.capture());
+    assertEquals(false, metricAttrs.getValue().get("workflow.automated"));
+  }
+
+  @Test
   void workflowStartTracesTheWorkflowSpanWithThePsopIdentity() {
     Observability observe = mock(Observability.class);
     ObservationSpan span = mock(ObservationSpan.class);
