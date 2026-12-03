@@ -30,6 +30,20 @@ jobs:
             -am \
             -DskipTests=false
 
+      # jacoco:check skips itself when a module produced no execution data (for
+      # example with -DskipTests), which would leave this job green with the
+      # coverage gate silently not enforced. Fail when that happens.
+      - name: Assert JaCoCo measured the build
+        run: |
+          missing=0
+          for module in workflow-engine spring-boot-starter; do
+            if [ ! -s "$module/target/jacoco.exec" ]; then
+              echo "::error::$module produced no jacoco.exec; the coverage gate was skipped"
+              missing=1
+            fi
+          done
+          exit $missing
+
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v6
@@ -57,6 +71,14 @@ jobs:
 
       - name: Build and test samples
         run: mvn -B -pl samples -am verify
+
+      # Same guard as the build job: without execution data jacoco:check is a no-op.
+      - name: Assert JaCoCo measured the samples build
+        run: |
+          if [ ! -s samples/target/jacoco.exec ]; then
+            echo "::error::samples produced no jacoco.exec; the coverage gate was skipped"
+            exit 1
+          fi
 
       - name: Upload sample test reports
         if: always()
