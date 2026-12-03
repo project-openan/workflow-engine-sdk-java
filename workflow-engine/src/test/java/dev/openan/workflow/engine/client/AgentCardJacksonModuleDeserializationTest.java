@@ -29,6 +29,7 @@ import com.fasterxml.jackson.databind.exc.InvalidFormatException;
 import dev.openan.workflow.engine.model.SendMessageResult;
 import java.util.List;
 import java.util.Map;
+import org.a2aproject.sdk.spec.AgentCardSignature;
 import org.a2aproject.sdk.spec.SecurityScheme;
 import org.junit.jupiter.api.Test;
 
@@ -36,6 +37,23 @@ import org.junit.jupiter.api.Test;
 class AgentCardJacksonModuleDeserializationTest {
   private final ObjectMapper mapper =
       new ObjectMapper().registerModule(new AgentCardJacksonModule());
+
+  @Test
+  void readsRegistrySignatureAndPreservesItsWireFields() throws Exception {
+    String json =
+        """
+        {"protected":"header64","signature":"signature64","header":{"kid":"registry"}}
+        """;
+    var signature = mapper.readValue(json, AgentCardSignature.class);
+    assertEquals("header64", signature.protectedHeader());
+    assertEquals("signature64", signature.signature());
+    assertEquals(Map.of("kid", "registry"), signature.header());
+    assertEquals(mapper.readTree(json), mapper.valueToTree(signature));
+    var legacy =
+        mapper.readValue(
+            json.replace("\"protected\"", "\"protectedHeader\""), AgentCardSignature.class);
+    assertEquals(signature, legacy);
+  }
 
   private JsonNode parse(String json) throws Exception {
     return mapper.readTree(json);

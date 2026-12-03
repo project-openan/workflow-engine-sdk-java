@@ -623,6 +623,26 @@ class ExecutionReporterContentTest {
   }
 
   @Test
+  void responseSummaryUsesArtifactPartsWhenMetadataIsMissing() {
+    var response =
+        new ReceivedMessage(
+            null,
+            Map.of(),
+            List.of(
+                new Artifact(
+                    "a1",
+                    "diagnosis",
+                    null,
+                    List.of(new TextPart("Link degraded")),
+                    null,
+                    List.of())));
+
+    assertEquals(
+        "Link degraded",
+        ContentCapture.responseSummary(Map.of("receivedMessages", List.of(response))));
+  }
+
+  @Test
   void outputValuesThatAreNotJsonShapedAreDroppedFromTheRecord(@TempDir Path spool)
       throws Exception {
     var received = new LinkedBlockingQueue<JsonNode>();
