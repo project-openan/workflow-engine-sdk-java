@@ -68,8 +68,14 @@ public final class WorkflowObservability {
   }
 
   public void finishStep(StepObservation step, boolean success, Throwable error) {
+    finishStep(step, success, error, null);
+  }
+
+  public void finishStep(
+      StepObservation step, boolean success, Throwable error, Boolean automated) {
     String status = success ? "completed" : "failed";
     Map<String, Object> attributes = stepAttributes(step.name, step.index, step.ownerAgent, status);
+    if (automated != null) attributes.put("workflow.step.automated", automated);
     step.span.attributes(attributes);
     if (error == null && success) step.span.ok();
     else if (error != null) step.span.error(error);
@@ -111,8 +117,13 @@ public final class WorkflowObservability {
   }
 
   public void finishWorkflow(boolean success, Throwable error) {
+    finishWorkflow(success, error, null);
+  }
+
+  public void finishWorkflow(boolean success, Throwable error, Boolean automated) {
     String status = success ? "completed" : "failed";
     Map<String, Object> attributes = workflowAttributes(status);
+    if (automated != null) attributes.put("workflow.automated", automated);
     workflowSpan.attributes(attributes);
     if (error == null && success) workflowSpan.ok();
     else if (error != null) workflowSpan.error(error);
@@ -121,9 +132,12 @@ public final class WorkflowObservability {
         "workflow",
         success ? LogSeverity.INFO : LogSeverity.ERROR,
         success ? "workflow completed" : "workflow failed",
-        workflowLogAttributes(status),
+        workflowFinishedLogAttributes(status, automated),
         workflowSpan);
-    Map<String, Object> metric = Map.of("workflow.type", workflowType, "workflow.status", status);
+    Map<String, Object> metric = new LinkedHashMap<>();
+    metric.put("workflow.type", workflowType);
+    metric.put("workflow.status", status);
+    if (automated != null) metric.put("workflow.automated", automated);
     observe.metric("workflow.duration", elapsedMillis(workflowStartedNanos), metric);
     observe.metric("workflow.count", 1, metric);
     workflowSpan.close();
@@ -145,6 +159,12 @@ public final class WorkflowObservability {
         attributes, "business.domain", System.getProperty("openan.workflow.business.domain"));
     addBusinessValue(
         attributes, "business.customer", System.getProperty("openan.workflow.business.customer"));
+    return attributes;
+  }
+
+  private Map<String, Object> workflowFinishedLogAttributes(String status, Boolean automated) {
+    Map<String, Object> attributes = workflowLogAttributes(status);
+    if (automated != null) attributes.put("workflow.automated", automated);
     return attributes;
   }
 
@@ -180,6 +200,10 @@ public final class WorkflowObservability {
 
   /** A step span and its timing state. */
   public static final class StepObservation {
+    public String name() {
+      return name;
+    }
+
     private final String name;
     private final int index;
     private final String ownerAgent;
