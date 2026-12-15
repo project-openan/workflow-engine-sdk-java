@@ -28,7 +28,7 @@ flowchart TB
 
         subgraph ENGINE["Embedded Workflow Execution Engine SDK"]
             direction TB
-            LOAD["Discovery helpers<br/>RegistryClient / LoadPsop"]:::sdk
+            LOAD["Discovery and registration helpers<br/>RegistryClient / LoadPsop"]:::sdk
             RUN["Workflow protocol scheduling<br/>ExecutePsop → WorkflowExecutor<br/>Task-T + Negotiation-T"]:::sdk
             CALLBACK["Host callbacks<br/>ControlPoint / EventCallback / onFinish"]:::sdk
             EXT["Independent protocol operations<br/>ExtensionSender<br/>Authorization-T / Notification-T"]:::sdk
@@ -37,10 +37,10 @@ flowchart TB
         BIZ["Host business implementation<br/>Content, routing, aggregation, persistence and notification handling"]:::host
     end
 
-    subgraph SAMPLE["Optional local fixtures (non-production)"]
+    subgraph SAMPLE["Optional local test resources (non-production)"]
         direction LR
         LOCALCARD["Local AgentCard JSON"]:::local
-        LOCALPSOP["Local Workflow fixture"]:::local
+        LOCALPSOP["Sample Workflow (built in code)"]:::local
     end
 
     subgraph DOWNSTREAM["Dispatched agents"]

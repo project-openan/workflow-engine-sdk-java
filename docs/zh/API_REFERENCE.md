@@ -8,9 +8,11 @@
 | `dev.openan.workflow.engine.control`  | 用户决策点和事件系统                  |
 | `dev.openan.workflow.engine.core`     | DAG 遍历引擎和上下文组装              |
 | `dev.openan.workflow.engine.model`    | 数据模型（Workflow、Task、Result 等） |
+| `dev.openan.workflow.engine.observability` | 工作流与步骤观测信号上报         |
 | `dev.openan.workflow.engine.registry` | PSOP 加载和 AgentCard 注册            |
 | `dev.openan.workflow.engine.runner`   | 工作流执行入口                        |
 | `dev.openan.workflow.engine.spring`   | Spring Boot 服务端自动配置（starter）      |
+| `dev.openan.workflow.engine.util`     | 诊断日志脱敏（SensitiveDataRedactor） |
 
 ---
 
@@ -35,8 +37,13 @@
 | `caCertsPath(String)`                    | 可选 | null        | CA 证书 PEM 文件路径                                                                            |
 | `a2aClientRuntime(A2AJavaClientRuntime)` | 可选 | null        | 自定义运行时（null = 自动创建）                                                                 |
 | `eventCallback(EventCallback)`           | 可选 | null        | 实时事件回调                                                                                    |
-| `onFinish(BiConsumer)`                   | 可选 | null        | 执行完成回调                                                                                    |
+| `onFinish(BiConsumer)`                   | 可选 | null        | 执行完成回调（同步）                                                                            |
+| `onFinish(BiFunction)`                   | 可选 | null        | 执行完成回调（异步，返回 `CompletableFuture<Void>`）                                            |
 | `onEvent(Function)`                      | 可选 | null        | 单事件转换钩子                                                                                  |
+| `observability(Observability)`           | 可选 | null        | 宿主创建的观测 API，上报工作流与步骤信号                                                        |
+| `reporter(ExecutionReporter)`            | 可选 | null        | 自定义执行上报器（null = 不启用）                                                               |
+| `observationContext(String, String)`     | 可选 | null        | 中心上报的业务引用与 traceparent（W3C Trace Context）                                           |
+| `observationContext(String, String, String)` | 可选 | null    | 同上并附加 tracestate                                                                           |
 
 ```java
 ExecutionResult result = ExecutePsop.builder()
@@ -63,6 +70,8 @@ CompletableFuture<SendMessageResult> sendTask(String agentName, MessageContent c
     NegotiationStrategy negotiationStrategy);
 CompletableFuture<SendMessageResult> sendTask(String agentName, MessageContent content,
     NegotiationStrategy negotiationStrategy, EventCallback invocationEvents);
+CompletableFuture<SendMessageResult> sendWorkflowTask(TaskRequest request, MessageContent content,
+    NegotiationStrategy negotiationStrategy, EventCallback invocationEvents);
 CompletableFuture<SendMessageResult> getTask(String agentName, String taskId);
 CompletableFuture<ListTasksResult> listTasks(String agentName, ListTasksParams params);
 CompletableFuture<SendMessageResult> cancelTask(String agentName, String taskId);
@@ -81,7 +90,8 @@ SSE 的独立关闭句柄；取消 Future 不保证终止传输。非终态订�
 `sendTask` 在 DAG 外执行宿主提供的最终任务内容。每次调用使用新的 context，并复用工作流任务的发送、等待、查询和 Negotiation-T
 闭环。重载方法接受本次调用独有的协商策略，不修改客户端级 ControlPoint。超时、缺少处理器或其他本地交互失败后，
 如果已知远端任务仍处于非终态，客户端会先尝试取消，再以异常完成。`sendTask` 是公开任务提交的唯一名称；传输运行时内部仍可使用
-A2A 标准动作名称 `sendMessage`。
+A2A 标准动作名称 `sendMessage`。`sendWorkflowTask` 以执行器的 executionId 与逻辑任务 ID 发送 DAG 内任务；默认实现委托给
+四参 `sendTask`，需要自定义的实现应覆写以复用调用级回调。
 
 普通 A2A 内容不要求 Task-T；一旦激活 Task-T，就必须同时携带对应 metadata，且目标 AgentCard 必须声明支持 Task-T。
 
@@ -269,6 +279,7 @@ public class MyGatewayRuntime
 ```java
 ObjectMapper mapper = new ObjectMapper()
         .registerModule(new AgentCardJacksonModule());
+// my_agent.json 为示意路径，替换为实际 AgentCard JSON
 AgentCard card = mapper.readValue(
         new File("agentcard/my_agent.json"), AgentCard.class);
 ```
@@ -309,16 +320,24 @@ Map<String, Object> normalized = AgentCardNormalizer.normalize(rawMap);
 
 ```java
 interface ControlPoint {
+    static Builder builder();
+
     CompletableFuture<MessageContent> onTask(TaskRequest request);
     CompletableFuture<TaskResult> onSelfTask(TaskRequest request);
     CompletableFuture<RouteDecision> onRoute(RouteRequest request);
     CompletableFuture<NegotiationReply> onNegotiation(NegotiationRequest request);
+
+    // 可选终态自动化状态钩子；未知时返回 Optional.empty()
+    default Optional<Boolean> workflowAutomated(boolean success) { return Optional.empty(); }
+    default Optional<Boolean> stepAutomated(String stepName, boolean success) { return Optional.empty(); }
 }
 ```
 
 onTask 返回最终 parts/metadata/extensions，引擎封装发送，不再生成或改写内容。onSelfTask 返回本地 TaskResult；onRoute
 对一条条件边独立返回放行或拒绝；onNegotiation 返回 Send 或 Stop。无条件边不调用 onRoute 并始终放行。未实现的回调明确失败，
 不回显成功、不默认放行条件边、不自动同意。
+`workflowAutomated`/`stepAutomated` 是终态自动化状态查询钩子，供观测上报标注工作流或步骤是否由自动化执行；宿主无该信息时
+返回默认的 `Optional.empty()`。
 
 `DefaultControlPoint` 保留上述快速失败默认值，并可把 `onNegotiation` 委托给注入的
 `NegotiationStrategy`。仅需定制协商策略时实现 `NegotiationStrategy.resolve(NegotiationRequest)`；同时需要定制任务、宿主本地任务或路由时，实现或构建完整 `ControlPoint`。
@@ -386,6 +405,16 @@ static Workflow load(String baseUrl, String psopId)
 ```
 
 GET `/api/v1/orchestrate/psop/{psop_id}`。返回完整工作流（含步骤、子任务、路由条件）。
+
+#### loadForExecution
+
+```java
+static LoadedPsop loadForExecution(String baseUrl, String psopId,
+                                   HttpAuthProvider auth, TlsPolicy tls)
+```
+
+GET `/api/v1/orchestrate/psop/{psop_id}`。返回 `LoadedPsop(workflow, reportingSource)` record：工作流定义与中心随同一
+认证响应提供的上报身份（`execution_reporting_source`）。
 
 #### search
 
@@ -500,8 +529,12 @@ ExecutionResult result = executor.run().join();
 | `name`        | `String`             | 工作流名称     |
 | `description` | `String`             | 描述           |
 | `steps`       | `List<WorkflowStep>` | 有序工作流步骤 |
+| `revision`    | `String`             | 修订号（编排中心返回，可为 null） |
+| `workflowHost`| `String`             | PSOP 声明的执行宿主（可为 null）  |
 
 静态方法：`Workflow.fromMap(Map<String, Object>)` 从编排中心 API 响应解析。
+实例方法：`Workflow.declaredHost()` 返回 `Optional<String>`——`workflow_host` 与 `SelfLoop` 步骤中的 Agent 名合并去重判定；
+出现多于一个不同宿主时抛 `IllegalArgumentException`，唯一宿主时返回该值。
 
 ### WorkflowStep
 
@@ -510,7 +543,7 @@ ExecutionResult result = executor.run().join();
 | `name`        | `String`              | -             | 步骤名（工作流内唯一）                                                     |
 | `subtasks`    | `List<Task>`          | `List.of()`   | 此步骤分派的子任务                                                         |
 | `next`        | `List<JumpCondition>` | `List.of()`   | 条件后续步骤                                                               |
-| `layer`       | `int`                 | `0`           | 上下文层（0 = 仅运行时意图）                                               |
+| `layer`       | `int`                 | `0`           | 布局提示，仅为兼容 PSOP 保留；调度不使用                                   |
 | `contextFrom` | `List<String>`        | null          | 聚合来源；省略 = 直接前驱，`[]` = 不聚合，`"*"` = 所有祖先，或指定祖先名称 |
 | `stepType`    | `StepType`            | `ALL_SUCCESS` | 执行模式                                                                   |
 
@@ -526,20 +559,23 @@ ExecutionResult result = executor.run().join();
 
 任务生命周期状态，用于 `TASK_STATUS_CHANGED` 事件，与 Python SDK 保持跨 SDK 一致性。
 
-| 值        | 字符串      | 说明                 |
-|-----------|-------------|----------------------|
-| `PENDING` | `"pending"` | 任务已创建，尚未开始 |
-| `RUNNING` | `"running"` | 任务进行中           |
-| `SUCCESS` | `"success"` | 任务成功完成         |
-| `FAILED`  | `"failed"`  | 任务失败             |
+| 值          | 字符串        | 说明                 |
+|-------------|---------------|----------------------|
+| `PENDING`   | `"pending"`   | 任务已创建，尚未开始 |
+| `RUNNING`   | `"running"`   | 任务进行中           |
+| `SUCCESS`   | `"success"`   | 任务成功完成         |
+| `FAILED`    | `"failed"`    | 任务失败             |
+| `CANCELLED` | `"cancelled"` | 任务取消             |
 
 ### Task
 
-| 字段          | 类型     | 说明                              |
-|---------------|----------|-----------------------------------|
-| `agent`       | `String` | 智能体名称（匹配 AgentCard.name） |
-| `skill`       | `String` | 智能体技能 ID                     |
-| `description` | `String` | 任务描述                          |
+| 字段          | 类型            | 说明                                        |
+|---------------|-----------------|---------------------------------------------|
+| `agent`       | `String`        | 智能体名称（匹配 AgentCard.name）           |
+| `input`       | `BusinessInput` | 转发给回调的业务输入                        |
+| `skill`       | `String`        | 智能体技能 ID                               |
+| `description` | `String`        | 任务描述                                    |
+| `status`      | `TaskStatus`    | 运行时状态（默认 PENDING；仅存在于执行器私有快照，不回写调用方实例） |
 
 ### JumpCondition
 
@@ -704,9 +740,9 @@ getReceivedMessages() 是保留层级的响应来源，getOutputs() 为便利投
 | `a2at.server.agent-card`                     | `classpath:agentcard.json` | AgentCard JSON 文件路径（支持 classpath: 或 file: 前缀） |
 | `a2at.server.path-prefix`                    | `/a2a/json`                | A2A 端点的 URL 路径前缀                                  |
 | `a2at.server.slash-action-aliases-enabled`   | `false`                    | 为拒绝冒号路径的网关暴露斜杠动作别名                    |
-| `a2at.server.agent-timeout-seconds`          | `30`                       | Agent 执行超时（秒）                                     |
-| `a2at.server.consumption-timeout-seconds`    | `5`                        | 消费超时（秒）                                           |
-| `a2at.server.reconciliation-timeout-seconds` | `1`                        | 协调等待超时（秒）                                       |
+| `a2at.server.agent-timeout-seconds`          | `900`                      | Agent 执行超时（秒）                                     |
+| `a2at.server.consumption-timeout-seconds`    | `960`                      | 消费超时（秒）                                           |
+| `a2at.server.reconciliation-timeout-seconds` | `60`                       | 协调等待超时（秒）                                       |
 | `a2at.server.executor-core-size`             | `8`                        | 服务端执行器核心线程数                                   |
 | `a2at.server.executor-max-size`              | `8`                        | 服务端执行器最大线程数                                   |
 | `a2at.server.executor-queue-capacity`        | `100`                      | 服务端执行器有界队列容量                                 |
@@ -717,10 +753,10 @@ getReceivedMessages() 是保留层级的响应来源，getOutputs() 为便利投
 a2at:
   server:
     enabled: true
-    agent-card: classpath:agentcard/my_agent.json
+    agent-card: classpath:agentcard/my_agent.json  # 示意路径，替换为实际文件
     path-prefix: /a2a/json
     slash-action-aliases-enabled: false
-    agent-timeout-seconds: 30
+    agent-timeout-seconds: 900
     executor-core-size: 8
     executor-max-size: 16
     executor-queue-capacity: 200
@@ -817,3 +853,10 @@ public class MyAgentExecutor implements AgentExecutor {
 ```
 
 其余 Bean（AgentCard、RequestHandler、RestHandler、A2AController 等）均自动配置。
+
+### 工作流自动化观测
+
+实现 `ControlPoint.workflowAutomated(success)` 与 `stepAutomated(stepName, success)`，提供观测到的终态自动化状态。
+仅当应用确认执行过程无人工介入时返回 `Optional.of(true)`，发生人工介入时返回 `Optional.of(false)`，状态未知时返回
+`Optional.empty()`。回调在完成时触发，必须线程安全，且不决定执行成功与否。工作流级自动化状态上报到工作流 span、
+终态日志与工作流指标；步骤级自动化状态仅上报到步骤 span 与终态日志。这些属性要求观测 SDK 版本支持相应定义。

@@ -8,9 +8,11 @@
 | `dev.openan.workflow.engine.control`  | User decision points and event system           |
 | `dev.openan.workflow.engine.core`     | DAG traversal engine and context assembly       |
 | `dev.openan.workflow.engine.model`    | Data models (Workflow, Task, results)           |
+| `dev.openan.workflow.engine.observability` | Workflow and step observability signals    |
 | `dev.openan.workflow.engine.registry` | PSOP loading and AgentCard registry             |
 | `dev.openan.workflow.engine.runner`   | Entry point for workflow execution              |
 | `dev.openan.workflow.engine.spring`   | Spring Boot server auto-configuration (starter) |
+| `dev.openan.workflow.engine.util`     | Diagnostic log redaction (SensitiveDataRedactor) |
 
 ---
 
@@ -35,8 +37,13 @@ Entry point for executing a PSOP workflow. Uses the Builder pattern.
 | `caCertsPath(String)`                    | optional | null        | Path to CA certificates PEM file                                                                                                  |
 | `a2aClientRuntime(A2AJavaClientRuntime)` | optional | null        | Custom runtime (null = auto-create)                                                                                               |
 | `eventCallback(EventCallback)`           | optional | null        | Real-time event callback                                                                                                          |
-| `onFinish(BiConsumer)`                   | optional | null        | Called when execution completes                                                                                                   |
+| `onFinish(BiConsumer)`                   | optional | null        | Called when execution completes (synchronous)                                                                                     |
+| `onFinish(BiFunction)`                   | optional | null        | Called when execution completes (async, returns `CompletableFuture<Void>`)                                                        |
 | `onEvent(Function)`                      | optional | null        | Per-event transformation hook                                                                                                     |
+| `observability(Observability)`           | optional | null        | Host-created observability API for workflow and step signals                                                                      |
+| `reporter(ExecutionReporter)`            | optional | null        | Custom execution reporter (null = disabled)                                                                                       |
+| `observationContext(String, String)`     | optional | null        | Center-reporting business reference and traceparent (W3C Trace Context)                                                           |
+| `observationContext(String, String, String)` | optional | null    | Same, plus tracestate                                                                                                             |
 
 ```java
 ExecutionResult result = ExecutePsop.builder()
@@ -63,6 +70,8 @@ CompletableFuture<SendMessageResult> sendTask(String agentName, MessageContent c
     NegotiationStrategy negotiationStrategy);
 CompletableFuture<SendMessageResult> sendTask(String agentName, MessageContent content,
     NegotiationStrategy negotiationStrategy, EventCallback invocationEvents);
+CompletableFuture<SendMessageResult> sendWorkflowTask(TaskRequest request, MessageContent content,
+    NegotiationStrategy negotiationStrategy, EventCallback invocationEvents);
 CompletableFuture<SendMessageResult> getTask(String agentName, String taskId);
 CompletableFuture<ListTasksResult> listTasks(String agentName, ListTasksParams params);
 CompletableFuture<SendMessageResult> cancelTask(String agentName, String taskId);
@@ -85,6 +94,8 @@ wait, task-query and Negotiation-T loop as workflow execution. The overload take
 the client-wide ControlPoint. If a known remote task remains non-final after a timeout, missing handler or other local
 interaction failure, the client attempts to cancel it before completing exceptionally. `sendTask` is the only public
 task-submission name; protocol-runtime implementations may still use the A2A operation name `sendMessage` internally.
+`sendWorkflowTask` sends an in-DAG task with the executor's executionId and logical task ID; the default implementation
+delegates to the four-argument `sendTask`, and custom implementations should override it to reuse invocation-scoped callbacks.
 
 Plain A2A content does not require Task-T. When Task-T is activated, its metadata must be present and the target
 AgentCard must declare Task-T support.
@@ -159,7 +170,7 @@ Builder-based configuration for the workflow engine client.
 | `credentialsConfigPath`         | `String`       | null    | Path to credentials JSON; explicit missing or malformed files fail startup                                                                              |
 | `credentialEncryptionKey`       | `String`       | null    | Host-supplied decryption key; never loaded from LLM .env                                                                                                |
 | `credentialsConfig`             | `Map`          | null    | Inline credentials config; must match AgentCard security requirements                                                                                   |
-| `maxNegotiationExchanges`       | `int`          | `3`     | Local interaction budget, independent of SDK maxRounds                                                                                                  |
+| `maxNegotiationExchanges`       | `int`          | `3`     | Local interaction budget, independent of SDK maxRounds; exhaustion fails locally only                                                                   |
 
 `credentialsConfigPath` and `credentialsConfig` are mutually exclusive built-in credential sources; configuring both
 fails when the configuration is built.
@@ -291,6 +302,7 @@ Jackson module for deserializing AgentCard JSON with security scheme normalizati
 ```java
 ObjectMapper mapper = new ObjectMapper()
         .registerModule(new AgentCardJacksonModule());
+// my_agent.json is a placeholder path; use your own AgentCard JSON
 AgentCard card = mapper.readValue(
         new File("agentcard/my_agent.json"), AgentCard.class);
 ```
@@ -333,10 +345,16 @@ runtime, diagnostic adapter, or explicit lifecycle requires them.
 
 ```java
 interface ControlPoint {
+    static Builder builder();
+
     CompletableFuture<MessageContent> onTask(TaskRequest request);
     CompletableFuture<TaskResult> onSelfTask(TaskRequest request);
     CompletableFuture<RouteDecision> onRoute(RouteRequest request);
     CompletableFuture<NegotiationReply> onNegotiation(NegotiationRequest request);
+
+    // Optional terminal automation-state hooks; return Optional.empty() when unknown
+    default Optional<Boolean> workflowAutomated(boolean success) { return Optional.empty(); }
+    default Optional<Boolean> stepAutomated(String stepName, boolean success) { return Optional.empty(); }
 }
 ```
 
@@ -344,6 +362,9 @@ onTask returns final parts/metadata/extensions; the engine sends them without ge
 onSelfTask returns local TaskResult, onRoute independently allows or denies one conditional edge, and onNegotiation
 returns Send or Stop. Unconditional edges bypass onRoute and always run. Unimplemented callbacks fail explicitly. No
 echo-success, implicit route approval or automatic consent.
+`workflowAutomated`/`stepAutomated` are terminal automation-state query hooks for observability reporting; they flag
+whether a workflow or step was executed by automation. Hosts without that information return the default
+`Optional.empty()`.
 
 `DefaultControlPoint` preserves those fail-fast defaults and can delegate `onNegotiation` to an injected
 `NegotiationStrategy`. Implement `NegotiationStrategy.resolve(NegotiationRequest)` when negotiation policy is the only
@@ -412,6 +433,17 @@ static Workflow load(String baseUrl, String psopId)
 ```
 
 GET `/api/v1/orchestrate/psop/{psop_id}`. Returns the full workflow with steps, subtasks, and routing conditions.
+
+#### loadForExecution
+
+```java
+static LoadedPsop loadForExecution(String baseUrl, String psopId,
+                                   HttpAuthProvider auth, TlsPolicy tls)
+```
+
+GET `/api/v1/orchestrate/psop/{psop_id}`. Returns the `LoadedPsop(workflow, reportingSource)` record: the workflow
+definition plus the reporting identity (`execution_reporting_source`) provided by the center in the same authenticated
+response.
 
 #### search
 
@@ -533,8 +565,13 @@ ExecutionResult result = executor.run().join();
 | `name`        | `String`             | Workflow name          |
 | `description` | `String`             | Description            |
 | `steps`       | `List<WorkflowStep>` | Ordered workflow steps |
+| `revision`    | `String`             | Revision (returned by the orchestration center, may be null) |
+| `workflowHost`| `String`             | Host declared by the PSOP (may be null)                      |
 
 Static factory: `Workflow.fromMap(Map<String, Object>)` parses from orchestration center API response.
+Instance method: `Workflow.declaredHost()` returns `Optional<String>` — `workflow_host` and SelfLoop agent names are
+merged and de-duplicated; naming more than one distinct host throws `IllegalArgumentException`, otherwise the single
+host is returned.
 
 ### WorkflowStep
 
@@ -543,7 +580,7 @@ Static factory: `Workflow.fromMap(Map<String, Object>)` parses from orchestratio
 | `name`        | `String`              | -             | Step name (unique within workflow)                                                                                |
 | `subtasks`    | `List<Task>`          | `List.of()`   | Subtasks dispatched in this step                                                                                  |
 | `next`        | `List<JumpCondition>` | `List.of()`   | Conditional next steps                                                                                            |
-| `layer`       | `int`                 | `0`           | Design-time hint; dependency graph selects context                                                                |
+| `layer`       | `int`                 | `0`           | Layout hint retained for PSOP compatibility; not used by scheduling                                |
 | `contextFrom` | `List<String>`        | null          | Aggregation source: omitted = direct predecessors, `[]` = none, `"*"` = all ancestors, or explicit ancestor names |
 | `stepType`    | `StepType`            | `ALL_SUCCESS` | Execution mode                                                                                                    |
 
@@ -559,20 +596,23 @@ Static factory: `Workflow.fromMap(Map<String, Object>)` parses from orchestratio
 
 Task lifecycle status, used in `TASK_STATUS_CHANGED` events for cross-SDK consistency with the Python SDK.
 
-| Value     | String      | Description                   |
-|-----------|-------------|-------------------------------|
-| `PENDING` | `"pending"` | Task created, not yet started |
-| `RUNNING` | `"running"` | Task in progress              |
-| `SUCCESS` | `"success"` | Task completed successfully   |
-| `FAILED`  | `"failed"`  | Task failed                   |
+| Value      | String        | Description                   |
+|------------|---------------|-------------------------------|
+| `PENDING`  | `"pending"`   | Task created, not yet started |
+| `RUNNING`  | `"running"`   | Task in progress              |
+| `SUCCESS`  | `"success"`   | Task completed successfully   |
+| `FAILED`   | `"failed"`    | Task failed                   |
+| `CANCELLED`| `"cancelled"` | Task cancelled                |
 
 ### Task
 
-| Field         | Type     | Description                         |
-|---------------|----------|-------------------------------------|
-| `agent`       | `String` | Agent name (matches AgentCard.name) |
-| `skill`       | `String` | Agent skill ID                      |
-| `description` | `String` | Task description                    |
+| Field         | Type            | Description                        |
+|---------------|-----------------|------------------------------------|
+| `agent`       | `String`        | Agent name (matches AgentCard.name) |
+| `input`       | `BusinessInput` | Business input forwarded to callbacks |
+| `skill`       | `String`        | Agent skill ID                     |
+| `description` | `String`        | Task description                   |
+| `status`      | `TaskStatus`    | Runtime status (default PENDING; tracked on the executor's private snapshot, never mutated on the caller's copy) |
 
 ### JumpCondition
 
@@ -612,7 +652,8 @@ agent's input.
 
 The window is stepName → taskResults[] → outputs[] / receivedMessages[]. TaskExecutionResult also retains agentName,
 skill, logical taskId, taskDescription, status, error, errorCode and errorDetails. Multiple subtasks remain
-distinguishable. Nested arrays remain one output value; there is no requirement that outputs originated from an LLM.
+distinguishable. Nested arrays remain one output value; outputs need not originate from an LLM, nor follow any
+domain-specific template.
 
 ### MessageContent / ReceivedMessage
 
@@ -754,9 +795,9 @@ Configuration properties prefixed with `a2at.server`:
 | `a2at.server.agent-card`                     | `classpath:agentcard.json` | Path to the AgentCard JSON file (classpath: or file: prefix supported) |
 | `a2at.server.path-prefix`                    | `/a2a/json`                | URL path prefix for A2A endpoints                                      |
 | `a2at.server.slash-action-aliases-enabled`   | `false`                    | Expose slash-style action aliases for gateways that reject colons      |
-| `a2at.server.agent-timeout-seconds`          | `30`                       | Agent execution timeout in seconds                                     |
-| `a2at.server.consumption-timeout-seconds`    | `5`                        | Consumption timeout in seconds                                         |
-| `a2at.server.reconciliation-timeout-seconds` | `1`                        | Reconciliation wait timeout in seconds                                 |
+| `a2at.server.agent-timeout-seconds`          | `900`                      | Agent execution timeout in seconds                                     |
+| `a2at.server.consumption-timeout-seconds`    | `960`                      | Consumption timeout in seconds                                         |
+| `a2at.server.reconciliation-timeout-seconds` | `60`                       | Reconciliation wait timeout in seconds                                 |
 | `a2at.server.executor-core-size`             | `8`                        | Server executor core threads                                           |
 | `a2at.server.executor-max-size`              | `8`                        | Server executor maximum threads                                        |
 | `a2at.server.executor-queue-capacity`        | `100`                      | Bounded server executor queue capacity                                 |
@@ -767,10 +808,10 @@ Configuration properties prefixed with `a2at.server`:
 a2at:
   server:
     enabled: true
-    agent-card: classpath:agentcard/my_agent.json
+    agent-card: classpath:agentcard/my_agent.json  # placeholder path; use your own file
     path-prefix: /a2a/json
     slash-action-aliases-enabled: false
-    agent-timeout-seconds: 30
+    agent-timeout-seconds: 900
     executor-core-size: 8
     executor-max-size: 16
     executor-queue-capacity: 200

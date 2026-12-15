@@ -7,16 +7,24 @@ LLM。业务契约独立于具体传输实现。
 
 ```java
 interface ControlPoint {
+    static Builder builder();
+
     CompletableFuture<MessageContent> onTask(TaskRequest request);
     CompletableFuture<TaskResult> onSelfTask(TaskRequest request);
     CompletableFuture<RouteDecision> onRoute(RouteRequest request);
     CompletableFuture<NegotiationReply> onNegotiation(NegotiationRequest request);
+
+    // 可选终态自动化状态钩子；未知时返回 Optional.empty()
+    default Optional<Boolean> workflowAutomated(boolean success) { return Optional.empty(); }
+    default Optional<Boolean> stepAutomated(String stepName, boolean success) { return Optional.empty(); }
 }
 ```
 
 onTask 返回最终 parts/metadata/extensions，引擎封装发送，不再生成或改写内容。onSelfTask 返回本地 TaskResult；onRoute
 对一条条件边独立返回放行或拒绝；onNegotiation 返回 Send 或 Stop。无条件边不调用 onRoute 并始终放行。未实现的回调明确失败，
 不回显成功、不默认放行条件边、不自动同意。
+`workflowAutomated`/`stepAutomated` 是终态自动化状态查询钩子，供观测上报标注工作流或步骤是否由自动化执行；
+宿主无该信息时返回默认的 `Optional.empty()`。
 字段与完整示例见下文。
 
 ```java
@@ -160,7 +168,7 @@ onRoute 每次收到一条条件边，从 `currentResults()` 读取本步骤刚�
 
 ```java
 .onRoute(request -> {
-    // 不同条件边可能并发回调：只读 request，不共享可变状态
+    // 同一步骤的条件边当前顺序发起，但回调仍可能与其他任务/步骤的回调并发执行：只读 request，不共享可变状态
     String diagnosis = request.currentResults().stream()
         .flatMap(r -> r.outputs().stream().map(String::valueOf))
         .findFirst()
@@ -185,7 +193,8 @@ onRoute 每次收到一条条件边，从 `currentResults()` 读取本步骤刚�
 上面的示例中：`notify` 无条件边总是激活；两条条件边独立判断后可与它同时扇出。业务判断应替换为对
 `currentResults()` 输出的真实解析（结构化输出用 outputs 里的 JSON，自然语言输出用文本包含或宿主自己的判定逻辑）。
 
-不同条件边的回调可能并发，不要共享可变的“当前任务”状态。每个工作流任务从内容准备到传输完成受客户端 timeout 总体限制，默认
+回调契约要求实现支持并发调用（跨任务与条件边）；当前实现对同一步骤的条件边顺序发起，跨任务/步骤的回调仍并发执行。
+不要共享可变的“当前任务”状态。每个工作流任务从内容准备到传输完成受客户端 timeout 总体限制，默认
 sendTimeoutSeconds=600；路由单独限制回调等待时间，任务交互／协商另有总等待截止时间。取消／超时后晚到结果不发送，
 但不等于自动取消宿主正在运行的 LLM 或业务操作，宿主负责清理其资源。 同步回调入口应迅速返回，阻塞任务应交给异步执行器。
 回调缺失、返回 null 或异常均明确失败；不确定发送失败不自动重发。

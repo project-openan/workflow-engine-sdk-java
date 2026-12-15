@@ -1,7 +1,7 @@
 # A2A-T 工作流执行引擎 - 架构设计
 
 > A2A-T 工作流执行引擎的架构设计与设计原理。
-> 本文档描述当前源码实现（发布边界见 CHANGELOG），面向集成或扩展 SDK 的工程师。
+> 本文档描述当前源码实现（发布边界见 CHANGELOG），面向集成或扩展 SDK 的工程师，不逐项追溯缺陷修复历史。
 
 ---
 
@@ -51,7 +51,7 @@ flowchart TB
 
         subgraph ENGINE["嵌入式 Workflow Execution Engine SDK"]
             direction TB
-            LOAD["发现辅助 API<br/>RegistryClient / LoadPsop"]:::sdk
+            LOAD["发现与注册辅助 API<br/>RegistryClient / LoadPsop"]:::sdk
             RUN["工作流协议调度<br/>ExecutePsop → WorkflowExecutor<br/>Task-T + Negotiation-T"]:::sdk
             CALLBACK["宿主回调接口<br/>ControlPoint / EventCallback / onFinish"]:::sdk
             EXT["流程外协议操作<br/>ExtensionSender<br/>Authorization-T / Notification-T"]:::sdk
@@ -63,7 +63,7 @@ flowchart TB
     subgraph SAMPLE["可选本地测试资源（非生产数据源）"]
         direction LR
         LOCALCARD["本地 AgentCard JSON"]:::local
-        LOCALPSOP["本地 Workflow 测试数据"]:::local
+        LOCALPSOP["示例 Workflow（代码内构建）"]:::local
     end
 
     subgraph DOWNSTREAM["被调度智能体"]
@@ -90,12 +90,12 @@ flowchart TB
 
 1. 宿主智能体接收并校验入站 A2A 任务，准备执行意图和业务输入。
 2. 宿主智能体从注册中心获取被调度智能体的 AgentCard，并从编排中心加载 `Workflow`。
-   `RegistryClient` 和 `LoadPsop` 是可选辅助 API；发现时机、缓存与失败策略仍由宿主智能体负责。
+   `RegistryClient`（AgentCard 发现与注册）和 `LoadPsop` 是可选辅助 API；发现、注册的时机、缓存与失败策略仍由宿主智能体负责。
 3. 宿主智能体把 `Workflow`、AgentCard、运行意图和回调交给 `ExecutePsop`。引擎遍历 DAG、并行下发就绪任务，并在需要时处理 Negotiation-T；`ControlPoint` 返回业务内容、本地结果、路由决策和协商回复。
 4. 宿主智能体消费 `ExecutionResult`，返回或持久化最终业务结果。
 5. Authorization-T 与 Notification-T 由宿主智能体在独立业务时机通过 `ExtensionSender` 触发，不属于 DAG，也不与工作流任务复用 transport/runtime/context。
 
-本地 AgentCard 和 Workflow 只是开发测试资源，不代表生产发现或容灾策略。图的可编辑源文件见
+本地 AgentCard 文件与代码内构建的示例 Workflow 只是开发测试资源，不代表生产发现或容灾策略。图的可编辑源文件见
 [`docs/diagrams/workflow-engine-surrounding-systems.mmd`](../diagrams/workflow-engine-surrounding-systems.mmd)。
 
 ---
@@ -201,8 +201,8 @@ sendAuthorization 与 openNotification。
 TaskRequest 当前输入与 workflowInput 分离。上游完整视图和便利 outputs 由 contextFrom 选择， 不会自动拼接、生成或套用业务
 schema；业务自行决定怎么消费。详见 [回调契约](BUSINESS_CALLBACKS.md)。
 
-- 前驱步骤全部完成的步骤被收集并并行下发
-- 同一层的步骤并发执行
+- 前驱步骤全部完成的步骤被收集并并行下发（`CompletableFuture`），同一层的步骤并发执行
+- 步骤内的子任务也并行执行
 - `ALL_SUCCESS` — 所有子任务必须成功
 - `ANY_SUCCESS` — 第一个成功的子任务胜出，其余取消
 - `SELF_LOOP` — 任务由 `onSelfTask` 本地处理，不发送 A2A-T 消息
@@ -212,22 +212,42 @@ schema；业务自行决定怎么消费。详见 [回调契约](BUSINESS_CALLBAC
 **`ExecutePsop`** 是高层运行器。包装执行器，提供生命周期管理（启动/完成/错误/关闭）、 事件序列化、客户端断连取消、`onFinish`
 持久化钩子。大多数集成使用这一层。
 
+### 3.4 spring-boot-starter 服务端自动装配
+
+仓库是包含 `workflow-engine`、`spring-boot-starter`、`samples` 三个模块的 Maven 多模块工程。 `spring-boot-starter` 面向 A2A
+**服务端**（被调度智能体一侧），与上文的客户端／工作流侧引擎相互独立，不在分层架构内。
+
+在 Spring Boot Web 应用中，`A2AAutoConfiguration` 在 `@ConditionalOnWebApplication`、`@ConditionalOnClass(AgentExecutor)` 且
+`a2at.server.enabled=true` 时，把 A2A SDK 服务端组件（任务存储、事件总线、请求/REST 处理器等，均为 `@ConditionalOnMissingBean`）
+注册为 Spring Bean；`A2AController` 暴露 `message:send`、`message:stream`、任务查询/取消/订阅端点，
+`A2ASlashActionAliasController` 为拒绝冒号路径的网关提供斜杠动作别名。配置属性由 `A2AProperties`（前缀 `a2at.server`）承载。
+`WorkflowObservabilityAutoConfiguration` 与 `WorkflowObservabilityProperties`（前缀 `a2at.observability`）提供观测上报的自动装配。
+属性表与 Bean 清单见 [API 参考](API_REFERENCE.md)。
+
 ---
 
 ## 4. 决策接口
 
 ```java
 interface ControlPoint {
+    static Builder builder();
+
     CompletableFuture<MessageContent> onTask(TaskRequest request);
     CompletableFuture<TaskResult> onSelfTask(TaskRequest request);
     CompletableFuture<RouteDecision> onRoute(RouteRequest request);
     CompletableFuture<NegotiationReply> onNegotiation(NegotiationRequest request);
+
+    // 可选终态自动化状态钩子；未知时返回 Optional.empty()
+    default Optional<Boolean> workflowAutomated(boolean success) { return Optional.empty(); }
+    default Optional<Boolean> stepAutomated(String stepName, boolean success) { return Optional.empty(); }
 }
 ```
 
 onTask 返回最终 parts/metadata/extensions，引擎封装发送，不再生成或改写内容。onSelfTask 返回本地 TaskResult；onRoute
 对一条条件边独立返回放行或拒绝；onNegotiation 返回 Send 或 Stop。无条件边不调用 onRoute 并始终放行。未实现的回调明确失败，
 不回显成功、不默认放行条件边、不自动同意。
+`workflowAutomated`/`stepAutomated` 供观测上报标注工作流或步骤的终态自动化状态；宿主无该信息时返回默认的
+`Optional.empty()`。
 字段与完整示例见 [业务回调集成契约](BUSINESS_CALLBACKS.md)。
 
 ## 5. A2A-T 扩展模型
@@ -332,12 +352,15 @@ sequenceDiagram
 ## 9. 依赖
 
 workflow-engine：A2A Java `1.2.0.Final`（REST/JSON-RPC/gRPC）、匹配的 gRPC runtime、
-`net.openan.a2a-t.sdk:a2a-t-core:1.1.1`、Jackson、SLF4J。 纯引擎消费者不会传递引入 A2A-T client/server、LLM、prompt 或
-resources。宿主智能体显式依赖 a2a-t-client，校验接收内容的被调度智能体服务另依赖 a2a-t-server。注册中心和编排中心由宿主调用，可选择
+`net.openan.a2a-t.sdk:a2a-t-core:1.1.1`、`net.openan:observability-sdk:0.0.1-rc.1`（随引擎传递引入，供 `ExecutePsop` 与
+`WorkflowExecutionFactory` 上报观测）、Jackson、SLF4J，另以 provided 作用域使用 Lombok。 纯引擎消费者不会传递引入 A2A-T client/server、LLM、prompt 或
+resources。宿主智能体显式依赖 a2a-t-client，校验接收内容的被调度智能体服务另依赖 a2a-t-server。`spring-boot-starter` 模块在此之上
+引入 `a2a-java-sdk-server-common`、`a2a-java-sdk-transport-rest` 与 `spring-boot-starter-web`/`spring-boot-autoconfigure`。
+注册中心和编排中心由宿主调用，可选择
 RegistryClient/LoadPsop 辅助接口或自己的实现。 模板和 slot schema 来自锁定 SDK jar，样例不覆盖同名资源。
 
 ## 10. 设计决策总结
 
 最终内容与协议调度分离，宿主不自行维护 A2A 信封。 本地多输出和远端完整证据统一进入下游窗口，不丢失 metadata、不拍平数组。
 协商回复内容归业务，任务关联／去重／有界等待归引擎；本地 Stop 与协议 Abort 分离。 任务创建前的协议错误按标准
-A2A 错误信封投影为稳定错误码，任务创建后的业务失败随任务终态上报。 独立授权和通知不成为工作流前提，业务回调与传输实现分离。 协议日志在实际边界采集并强制脱敏，详情见 [集成指南](INTEGRATION_GUIDE.md)。
+A2A 错误信封投影为稳定错误码，任务创建后的业务失败随任务终态上报。 独立授权和通知不成为工作流前提；各传输运行时实例独立，共享同一回调契约。 协议日志在实际边界采集并强制脱敏，详情见 [集成指南](INTEGRATION_GUIDE.md)。

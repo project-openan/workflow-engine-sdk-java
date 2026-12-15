@@ -1,6 +1,6 @@
 # 开发者指南
 
-> **发布边界**：Maven Central 最新发布为 `0.1.1`（标签 v0.1.1，952cde2）。本文按当前源码说明；中心独立 HTTP 认证/TLS、PSOP 账号登录及通知结果状态无关处理是在该标签之后加入，尚未发布。使用这些能力需构建精确检视源码的独立版本，不能覆盖已发布坐标。源码 revision=0.1.0-SNAPSHOT 是开发坐标，不是更新的正式版本。
+> **发布边界**：Maven Central 最新发布为 `0.1.2`（标签 v0.1.2，c926446）。本文按当前源码说明；中心独立 HTTP 认证/TLS、PSOP 账号登录及通知结果状态无关处理均已随 `0.1.2` 发布。源码 revision=0.1.0-SNAPSHOT 是开发坐标，不是更新的正式版本。
 
 本指南面向贡献者和希望理解内部架构、扩展 SDK 或提交补丁的高级用户。
 
@@ -12,11 +12,11 @@
 <dependency>
     <groupId>net.openan.workflow.sdk</groupId>
     <artifactId>workflow-engine</artifactId>
-    <version>0.1.1</version>
+    <version>0.1.2</version>
 </dependency>
 ```
 
-`0.1.1` 已发布到 Maven Central；当前仓库构建版本为 `0.1.0-SNAPSHOT`。
+`0.1.2` 已发布到 Maven Central；当前仓库构建版本为 `0.1.0-SNAPSHOT`。
 
 引擎会传递性引入 A2A 协议 SDK（`a2a-java-sdk-client`，含 REST、JSON-RPC、gRPC 传输） 和最小 A2A-T 核心（`a2a-t-core`）。生成 A2A-T 内容的宿主智能体显式依赖 a2a-t-client，校验接收内容的被调度智能体服务另引入 a2a-t-server。
 
@@ -32,16 +32,24 @@
 
 ```java
 interface ControlPoint {
+    static Builder builder();
+
     CompletableFuture<MessageContent> onTask(TaskRequest request);
     CompletableFuture<TaskResult> onSelfTask(TaskRequest request);
     CompletableFuture<RouteDecision> onRoute(RouteRequest request);
     CompletableFuture<NegotiationReply> onNegotiation(NegotiationRequest request);
+
+    // 可选终态自动化状态钩子；未知时返回 Optional.empty()
+    default Optional<Boolean> workflowAutomated(boolean success) { return Optional.empty(); }
+    default Optional<Boolean> stepAutomated(String stepName, boolean success) { return Optional.empty(); }
 }
 ```
 
 onTask 返回最终 parts/metadata/extensions，引擎封装发送，不再生成或改写内容。onSelfTask 返回本地 TaskResult；onRoute
 对一条条件边独立返回放行或拒绝；onNegotiation 返回 Send 或 Stop。无条件边不调用 onRoute 并始终放行。未实现的回调明确失败，
 不回显成功、不默认放行条件边、不自动同意。
+`workflowAutomated`/`stepAutomated` 供观测上报标注工作流或步骤的终态自动化状态；宿主无该信息时返回默认的
+`Optional.empty()`。
 字段与完整示例见 [业务回调集成契约](BUSINESS_CALLBACKS.md)。
 
 ```java
@@ -88,24 +96,28 @@ ExecutionResult result = ExecutePsop.builder()
 
 | 事件                    | 层级           | 触发时机                                           | 关键数据                                                        |
 |-------------------------|----------------|----------------------------------------------------|-----------------------------------------------------------------|
-| `start`                 | 运行器         | 工作流开始                                         | `workflow`、`steps`                                             |
+| `start`                 | 运行器         | 工作流开始                                         | `workflow`、`steps`、`executionId`                              |
 | `step_start`            | 执行器         | 步骤开始                                           | `step`                                                          |
 | `task_request`          | 执行器         | 子任务下发到 `onTask`/`onSelfTask`                 | `step`、`agent`、`task`                                         |
 | `task_response`         | 执行器         | 远端任务完成或 onSelfTask 返回 TaskResult          | `step`、`agent`、`task`、`outputs`                              |
-| `task_status_changed`   | 执行器         | 任务状态变更（pending → running → success/failed） | `step`、`agent`、`task`、`status`                               |
+| `task_status_changed`   | 执行器         | 任务结束时上报一次终态（success/failed/cancelled） | `step`、`subtask_index`、`agent`、`taskId`、`status`            |
 | `route_decision`        | 执行器         | 路由阶段成功后记录一条出边的判断结果               | `step`、`next`、`condition`、`conditional`、`allowed`、`reason` |
 | `step_complete`         | 执行器         | 步骤完成                                           | `step`、`results`                                               |
-| `workflow_complete`     | 执行器         | 所有步骤完成                                       | `history`、`step_outputs`                                       |
+| `workflow_complete`     | 执行器         | 步骤图执行结束（成功或失败均触发）                 | `success`                                                       |
 | `agent_request`         | engine client  | 准备下发（不是 wire 日志）                         | `agent`, `content`                                              |
 | `agent_response`        | engine client  | 远端响应已组装                                     | `agent`, `response`, `receivedMessages`                         |
 | `agent_status_update`   | 引擎客户端     | 智能体 SSE 状态更新                                | `agent`、`state`、`is_final`                                    |
 | `agent_artifact_update` | 引擎客户端     | 智能体 SSE 产物更新                                | `agent`、`artifact_name`、`text`                                |
+| `agent_message_event`   | 引擎客户端     | 智能体 SSE 独立消息（任务生命周期之外）             | `agent`、`role`、`text`                                         |
 | `negotiation_request`   | engine client  | 有效 Propose 进入业务接管                          | `agent`, `request`, `exchange`                                  |
 | `negotiation_resolved`  | engine client  | 宿主 Send 通过关联检查；不等于任务成功             | `agent`, `reply`, `exchange`                                    |
 | `negotiation_failed`    | engine client  | 本地协商交互失败                                   | `agent`, `exchange`, `errorType`                                |
 | `complete`              | 运行器         | 工作流成功                                         | `history`、`step_outputs`                                       |
 | `error`                 | 运行器或执行器 | 工作流失败                                         | 运行器：`error`、`history`；执行器：`step`、`results`           |
 | `close`                 | 运行器         | 清理完成                                           | （空）                                                          |
+
+`authorization_request`、`authorization_resolved` 和 `notification` 仅是 `EventType` 中的保留常量，事件流不会上报这些事件。
+独立授权结果由 `ExtensionSender` 的返回值处理，订阅事件由 `NotificationSubscription` 回调处理。
 
 ## 6. 中间层（Layer 1: WorkflowExecutor）
 
@@ -223,7 +235,7 @@ WorkflowEngineClientConfig.builder()
 | `token_ttl`          | 否   | `3600`             | Token 缓存 TTL（秒）                 |
 | `auth_header`        | 否   | `Authorization`    | 自定义 Header 名                     |
 | `auth_header_prefix` | 否   | （空）             | Token 前的前缀                       |
-| `accept_header`      | 否   | -                  | 自定义 Accept Header                 |
+| `accept_header`      | 否   | -                  | Accept 头的值（头名固定为 `Accept`）       |
 
 ## 8. SSL / TLS
 
@@ -306,7 +318,7 @@ public Flux<String> execute(@PathVariable String psopId) {
 ### 协议日志 pretty 展示
 
 协议日志默认以 pretty 形式展示：逐行打印头字段，缩进 JSON 正文。SSE 保留 id/event 等事件信息， JSON 在
-`=== SSE data(JSON display; not wire text) ===` 与 `=== End SSE data ===` 之间单独展示， 不再为展开后的每行 JSON 添加
+`=== SSE data (JSON display; not wire text) ===` 与 `=== End SSE data ===` 之间单独展示， 不再为展开后的每行 JSON 添加
 `data:` 前缀。多个事件各自保留边界。
 `WORKFLOW_ENGINE_PROTOCOL_PRETTY=false`（环境变量或同名 JVM 属性）可保留脱敏后的原始正文展示。 pretty 只影响显示（JSON 缩进及
 SSE 数据区标记），不改实际发送字节、metadata、数值或扩展头； 原始观测正文仍保留，SSE pretty 展示不是可直接重放的抓包。 JSON
