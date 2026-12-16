@@ -1,6 +1,6 @@
 # A2A-T Workflow Execution Engine - Integration Guide
 
-> **Release boundary**: Maven Central currently publishes `0.1.1` (tag v0.1.1, 952cde2). This guide follows current source. Independent center HTTP authentication/TLS, PSOP account login and task-state-independent Notification-T handling were added after that tag and are unreleased. Build an exact reviewed source revision with a unique unpublished version for those capabilities; do not overwrite a released coordinate. Source revision=0.1.0-SNAPSHOT is a development coordinate, not a newer release.
+> **Release boundary**: Maven Central currently publishes `0.1.2` (tag v0.1.2, c926446). This guide follows current source. Independent center HTTP authentication/TLS, PSOP account login and task-state-independent Notification-T handling are all published with `0.1.2`. Source revision=0.1.0-SNAPSHOT is a development coordinate, not a newer release.
 
 ## 1. Overview
 
@@ -13,7 +13,8 @@ callbacks own A2A-T generation, semantic validation, schemas and any LLM calls.
 ### Observability boundary
 
 When the host supplies an OpenAN `Observability` instance, this SDK records only workflow and
-step signals: `a2at.workflow`, `a2at.step.<name>`, the workflow/step metrics, and their lifecycle
+step signals (names like `a2at.workflow`/`a2at.step.<name>`, as exported by the external
+ObservabilitySdk), the workflow/step metrics, and their lifecycle
 logs. A2A and A2A-T protocol signals remain the responsibility of the respective SDKs, so one
 protocol operation is not exported twice. The host starts and closes `ObservabilitySdk` once for
 the application, then injects `sdk.observe()` into every participating SDK.
@@ -32,11 +33,11 @@ the application, then injects `sdk.observe()` into every participating SDK.
 <dependency>
     <groupId>net.openan.workflow.sdk</groupId>
     <artifactId>workflow-engine</artifactId>
-    <version>0.1.1</version>
+    <version>0.1.2</version>
 </dependency>
 ```
 
-Version `0.0.1-rc.1` is published to Maven Central.
+Version `0.1.2` is published to Maven Central. The repository currently builds `0.1.0-SNAPSHOT`.
 
 ## 4. Quick Start
 
@@ -93,7 +94,7 @@ Workflow workflow = Workflow.builder()
 ### 4.2 Load AgentCards
 
 ```java
-// Option A: From JSON files
+// Option A: From JSON files (my_agent.json is a placeholder path; use your own AgentCard JSON)
 ObjectMapper mapper = new ObjectMapper()
                 .registerModule(new AgentCardJacksonModule());
 AgentCard card = mapper.readValue(
@@ -118,10 +119,16 @@ Credentials are sent in headers, never in URL query parameters. Missing/invalid 
 
 ```java
 interface ControlPoint {
+    static Builder builder();
+
     CompletableFuture<MessageContent> onTask(TaskRequest request);
     CompletableFuture<TaskResult> onSelfTask(TaskRequest request);
     CompletableFuture<RouteDecision> onRoute(RouteRequest request);
     CompletableFuture<NegotiationReply> onNegotiation(NegotiationRequest request);
+
+    // Optional terminal automation-state hooks; return Optional.empty() when unknown
+    default Optional<Boolean> workflowAutomated(boolean success) { return Optional.empty(); }
+    default Optional<Boolean> stepAutomated(String stepName, boolean success) { return Optional.empty(); }
 }
 ```
 
@@ -129,6 +136,8 @@ onTask returns final parts/metadata/extensions; the engine sends them without ge
 onSelfTask returns local TaskResult, onRoute independently allows or denies one conditional edge, and onNegotiation
 returns Send or Stop. Unconditional edges bypass onRoute and always run. Unimplemented callbacks fail explicitly. No
 echo-success, implicit route approval or automatic consent.
+`workflowAutomated`/`stepAutomated` flag the terminal automation state of a workflow or step for observability
+reporting; hosts without that information return the default `Optional.empty()`.
 See [Business callback contract](BUSINESS_CALLBACKS.md) for fields and working examples.
 
 ```java
@@ -238,6 +247,7 @@ For agents requiring authentication, provide a JSON credentials file:
 
 - Encrypted passwords use `enc:<iv>:<ciphertext>` format, key from `A2AT_CRED_KEY`
 - Plaintext values (no `enc:` prefix) are also accepted
+- `method` is the login HTTP method, passed through as configured; the default is `POST` (the repository sample uses `PUT`)
 - Tokens are cached and refreshed automatically
 
 ### 5.2.1 Credential Encryption and Key Management
@@ -288,7 +298,9 @@ Output:
 enc:uHQcTeKZMVNRM9Ga:o5vm4weRozBXBs04phrLq7j7+/yRVyDsrw==
 ```
 
-Paste the output into the `value` field of the credentials JSON.
+Paste the output into any `request_fields` value in the credentials JSON (e.g. `password` in the example above, or
+`value` as in the repository sample `spn_agent_credentials.example.json`). The engine decrypts every `request_fields`
+value uniformly, so the field name is arbitrary.
 
 **Rotating the key**
 
@@ -630,7 +642,8 @@ Dispatched-agent HTTP/JSON-RPC retains hostname checks when chain verification i
 
 Existing LoadPsop methods retain their arguments, but now send accessToken in the Bearer header,
 not the URL. Existing RegistryClient boolean constructors remain anonymous; their false setting
-still disables only certificate-chain checks. Prefer the explicit authentication/TLS constructors.
+still disables only certificate-chain checks. Prefer the explicit authentication/TLS constructors; do not mix the two
+semantics.
 
 `HttpAuthProvider.bearer(tokenSupplier)` reads the current token once per request. The application/IAM
 client owns OAuth2 acquisition, caching and refresh; the SDK does not retry business writes on 401.
@@ -663,6 +676,30 @@ HostQuickStart requires `REGISTRY_API_TOKEN` for registry discovery.
 Center failures (including 401/403, TLS/network errors and empty search results) never select a
 different workflow. `--a2a.local-workflow-enabled=true` explicitly runs the offline sample workflow
 without contacting the center; it is disabled by default and is not a production fallback.
+
+#### View Demo execution records in the orchestration center
+
+1. Confirm that the center has imported the Demo's SPN PSOP. Start `SpringSpnDemo` with `ORCH_URL` and the same
+   center account and TLS configuration used to load the PSOP. The center provides a revision number and a reporting
+   identity when returning a published PSOP. The SDK derives `/api/v1/execution-events` from the same address,
+   reuses the existing authentication and TLS, and reports automatically.
+2. The Demo searches the center by task intent (`POST /api/v1/orchestrate/search`, `top_n=10`) to obtain a PSOP ID,
+   then loads that PSOP's definition and revision. The PSOP is not pinned by configuration: a hard-coded ID would
+   bypass the search and also mask search failures. Empty search results never select a different workflow. Online
+   runs use the default non-offline mode. The host prefers PSOPs declared as its own; candidates that declare no host
+   are executed as a fallback, while PSOPs declared for other hosts are skipped. Definitions declare the
+   host with `workflow_host`; legacy definitions fall back to the single agent name in the `SelfLoop` step; both are
+   resolved by `Workflow.declaredHost()`. Candidates are checked in relevance order, and the host is validated
+   against the Workbench local AgentCard names. The sample can search the center's built-in transport workbench SPN
+   example by task intent, or other same-host PSOPs published to the center.
+3. The orchestration center replays execution state per node, sanitized business request summaries, agent replies
+   and host local-node text outputs. Request summaries are limited to 2000 characters and result bodies to 12000
+   characters, subject to the per-event size limit.
+4. The SDK spools pending events under `.openan/execution-events` in the user home directory, isolated by reporting
+   address and source. Reloading a PSOP with the same identity resumes sending the backlog. When the center returns
+   HTTP 410 `EXECUTION_CLOSED`, the SDK stops retrying that execution.
+5. Before exiting, the Demo waits for center acknowledgement by this run's `execution_id`. Open the ID through
+   **Execution Center → Execution Records** to view node details.
 
 ### 13.2 Dispatched-agent endpoints
 
@@ -768,7 +805,7 @@ Logging configuration, pretty display and observer callbacks do not determine ta
 | `WorkflowEngineClient` / `DefaultWorkflowEngineClient` | Workflow and standalone task interaction                                           |
 | `ExtensionSender` / `DefaultExtensionSender`           | Independent Authorization-T operations and Notification-T subscriptions            |
 | `A2ATransport`                                         | Shared wire layer (A2A Java client runtime, auth, SSE consumer)                    |
-| `WorkflowEngineClientConfig`                           | Configuration (TLS, auth, deadlines, executor limits, negotiation exchange budget) |
+| `WorkflowEngineClientConfig`                           | Configuration (TLS, credentials, deadlines, executor limits, negotiation exchange budget, preferred protocol) |
 | `AuthProvider`                                         | Custom authentication                                                              |
 | `EventCallback` / `EventType`                          | Event callback                                                                     |
 | `LoadPsop` / `RegistryClient`                          | Workflow loading / AgentCard fetching                                              |

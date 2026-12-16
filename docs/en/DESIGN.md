@@ -55,7 +55,7 @@ flowchart TB
 
         subgraph ENGINE["Embedded Workflow Execution Engine SDK"]
             direction TB
-            LOAD["Discovery helpers<br/>RegistryClient / LoadPsop"]:::sdk
+            LOAD["Discovery and registration helpers<br/>RegistryClient / LoadPsop"]:::sdk
             RUN["Workflow protocol scheduling<br/>ExecutePsop → WorkflowExecutor<br/>Task-T + Negotiation-T"]:::sdk
             CALLBACK["Host callbacks<br/>ControlPoint / EventCallback / onFinish"]:::sdk
             EXT["Independent protocol operations<br/>ExtensionSender<br/>Authorization-T / Notification-T"]:::sdk
@@ -64,10 +64,10 @@ flowchart TB
         BIZ["Host business implementation<br/>Content, routing, aggregation, persistence and notification handling"]:::host
     end
 
-    subgraph SAMPLE["Optional local fixtures (non-production)"]
+    subgraph SAMPLE["Optional local test resources (non-production)"]
         direction LR
         LOCALCARD["Local AgentCard JSON"]:::local
-        LOCALPSOP["Local Workflow fixture"]:::local
+        LOCALPSOP["Sample Workflow (built in code)"]:::local
     end
 
     subgraph DOWNSTREAM["Dispatched agents"]
@@ -95,8 +95,8 @@ service:
 
 1. The host agent receives and validates an inbound A2A task, then prepares the execution intent and business input.
 2. The host agent obtains dispatched-agent cards from a registry and loads a `Workflow` from an orchestration center.
-   `RegistryClient` and `LoadPsop` are optional helpers; discovery timing, caching, and failure policy remain host-agent
-   responsibilities.
+   `RegistryClient` (AgentCard discovery and registration) and `LoadPsop` are optional helpers; discovery/registration
+   timing, caching, and failure policy remain host-agent responsibilities.
 3. The host agent passes the `Workflow`, AgentCards, runtime intent, and callbacks to `ExecutePsop`. The engine walks the
    DAG, dispatches ready tasks concurrently, and handles Negotiation-T when required. `ControlPoint` returns business
    content, local results, routing decisions, and negotiation replies.
@@ -104,7 +104,8 @@ service:
 5. Authorization-T and Notification-T are invoked by the host agent at independent business times through
    `ExtensionSender`. They are outside the DAG and do not share a transport, runtime, or context with workflow tasks.
 
-Local AgentCards and workflows are development fixtures, not production discovery or disaster-recovery rules. The
+Local AgentCard files and the code-built sample workflow are development fixtures, not production discovery or
+disaster-recovery rules. The
 editable diagram source is
 [`docs/diagrams/workflow-engine-surrounding-systems.mmd`](../diagrams/workflow-engine-surrounding-systems.mmd).
 
@@ -117,7 +118,7 @@ entry point.
 
 ```mermaid
 graph TD
-    L2["Layer 2 - Orchestration<br/>execute_psop / ExecutePsop<br/>lifecycle, event stream, cancellation, onFinish persistence"]
+    L2["Layer 2 - Orchestration<br/>ExecutePsop<br/>lifecycle, event stream, cancellation, onFinish persistence"]
     L1["Layer 1 - Traversal<br/>WorkflowExecutor<br/>DAG walk, parallel dispatch, context assembly, routing"]
     L0["Layer 0 - Communication<br/>A2ATransport + two facades<br/>WorkflowEngineClient (workflow / standalone tasks) | ExtensionSender (independent operations)"]
     F["Foundation - Decision<br/>ControlPoint<br/>user-implemented business decisions"]
@@ -235,16 +236,36 @@ Step dispatch rules:
 event serialization, client-disconnect cancellation, and an
 `onFinish` persistence hook. Most integrations use this layer.
 
+### 3.4 spring-boot-starter Server Auto-Configuration
+
+The repository is a multi-module Maven build with `workflow-engine`, `spring-boot-starter`, and `samples`. The
+`spring-boot-starter` module targets the A2A **server side** (dispatched agents) and is independent of the
+client/workflow-side engine above; it is not part of the layer architecture.
+
+In a Spring Boot web application, `A2AAutoConfiguration` registers the A2A SDK server components (task store, event
+bus, request/REST handlers, all `@ConditionalOnMissingBean`) as Spring beans when `@ConditionalOnWebApplication`,
+`@ConditionalOnClass(AgentExecutor)` and `a2at.server.enabled=true` hold. `A2AController` exposes `message:send`,
+`message:stream` and task query/cancel/subscribe endpoints; `A2ASlashActionAliasController` serves slash-style action
+aliases for gateways that reject colon paths. Configuration is carried by `A2AProperties` (prefix `a2at.server`).
+`WorkflowObservabilityAutoConfiguration` and `WorkflowObservabilityProperties` (prefix `a2at.observability`) provide
+observability-reporting auto-configuration. See the [API reference](API_REFERENCE.md) for the property table and bean list.
+
 ---
 
 ## 4. Decision Interfaces
 
 ```java
 interface ControlPoint {
+    static Builder builder();
+
     CompletableFuture<MessageContent> onTask(TaskRequest request);
     CompletableFuture<TaskResult> onSelfTask(TaskRequest request);
     CompletableFuture<RouteDecision> onRoute(RouteRequest request);
     CompletableFuture<NegotiationReply> onNegotiation(NegotiationRequest request);
+
+    // Optional terminal automation-state hooks; return Optional.empty() when unknown
+    default Optional<Boolean> workflowAutomated(boolean success) { return Optional.empty(); }
+    default Optional<Boolean> stepAutomated(String stepName, boolean success) { return Optional.empty(); }
 }
 ```
 
@@ -252,6 +273,8 @@ onTask returns final parts/metadata/extensions; the engine sends them without ge
 onSelfTask returns local TaskResult, onRoute independently allows or denies one conditional edge, and onNegotiation
 returns Send or Stop. Unconditional edges bypass onRoute and always run. Unimplemented callbacks fail explicitly. No
 echo-success, implicit route approval or automatic consent.
+`workflowAutomated`/`stepAutomated` flag the terminal automation state of a workflow or step for observability
+reporting; hosts without that information return the default `Optional.empty()`.
 See [Business callback contract](BUSINESS_CALLBACKS.md) for fields and working examples.
 
 ## 5. A2A-T Extension Model
@@ -371,9 +394,13 @@ sequenceDiagram
 ## 9. Dependencies
 
 workflow-engine uses A2A Java `1.2.0.Final` (REST/JSON-RPC/gRPC), a matching gRPC runtime,
-`net.openan.a2a-t.sdk:a2a-t-core:1.1.1`, Jackson and SLF4J. Pure engine consumers do not transitively receive A2A-T
+`net.openan.a2a-t.sdk:a2a-t-core:1.1.1`, `net.openan:observability-sdk:0.0.1-rc.1` (pulled in transitively for
+observability reporting by `ExecutePsop` and `WorkflowExecutionFactory`), Jackson and SLF4J, with Lombok at provided
+scope. Pure engine consumers do not transitively receive A2A-T
 client/server, LLM, prompt or resources. Host agents explicitly depend on a2a-t-client; dispatched-agent services that
-validate received content additionally use a2a-t-server. Registry/orchestration discovery is host-owned;
+validate received content additionally use a2a-t-server. The `spring-boot-starter` module additionally brings
+`a2a-java-sdk-server-common`, `a2a-java-sdk-transport-rest`, and `spring-boot-starter-web`/`spring-boot-autoconfigure`.
+Registry/orchestration discovery is host-owned;
 RegistryClient/LoadPsop are optional helpers.
 Templates and slot schemas come from the pinned SDK jar, not sample resource overrides.
 
@@ -384,5 +411,6 @@ complete remote evidence enter the selected upstream window without losing metad
 negotiation reply content; the engine owns association, deduplication and bounded waiting. Stop and Abort are distinct.
 Pre-creation protocol errors are projected from the standard A2A error envelope to stable error codes; post-creation
 business failures are reported through the task's terminal state.
-Independent authorization/notification never gate the workflow; transport runtimes share the same callback contract. Protocol logs
+Independent authorization/notification never gate the workflow; transport runtimes own separate instances and share the
+same callback contract. Protocol logs
 observe actual boundaries with mandatory redaction; see [Integration guide](INTEGRATION_GUIDE.md).

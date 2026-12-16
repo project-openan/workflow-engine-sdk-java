@@ -1,6 +1,6 @@
 # Developer Guide
 
-> **Release boundary**: Maven Central currently publishes `0.1.1` (tag v0.1.1, 952cde2). This guide follows current source. Independent center HTTP authentication/TLS, PSOP account login and task-state-independent Notification-T handling were added after that tag and are unreleased. Build an exact reviewed source revision with a unique unpublished version for those capabilities; do not overwrite a released coordinate. Source revision=0.1.0-SNAPSHOT is a development coordinate, not a newer release.
+> **Release boundary**: Maven Central currently publishes `0.1.2` (tag v0.1.2, c926446). This guide follows current source. Independent center HTTP authentication/TLS, PSOP account login and task-state-independent Notification-T handling are all published with `0.1.2`. Source revision=0.1.0-SNAPSHOT is a development coordinate, not a newer release.
 
 This guide is for contributors and advanced users who want to understand the internal architecture, extend the SDK, or
 contribute patches.
@@ -13,13 +13,14 @@ Add to your `pom.xml`:
 <dependency>
     <groupId>net.openan.workflow.sdk</groupId>
     <artifactId>workflow-engine</artifactId>
-    <version>0.1.1</version>
+    <version>0.1.2</version>
 </dependency>
 ```
 
-Version `0.1.1` is published to Maven Central. The repository currently builds `0.1.0-SNAPSHOT`.
+Version `0.1.2` is published to Maven Central. The repository currently builds `0.1.0-SNAPSHOT`.
 
-The engine pulls in A2A protocol transports and a2a-t-core only. Host agents generating A2A-T content explicitly add
+The engine pulls in the A2A protocol SDK (`a2a-java-sdk-client` with REST, JSON-RPC and gRPC transports) and the minimal
+a2a-t-core only. Host agents generating A2A-T content explicitly add
 a2a-t-client; dispatched-agent services that validate received content also add a2a-t-server.
 
 ## 2. Core Concepts
@@ -34,10 +35,16 @@ a2a-t-client; dispatched-agent services that validate received content also add 
 
 ```java
 interface ControlPoint {
+    static Builder builder();
+
     CompletableFuture<MessageContent> onTask(TaskRequest request);
     CompletableFuture<TaskResult> onSelfTask(TaskRequest request);
     CompletableFuture<RouteDecision> onRoute(RouteRequest request);
     CompletableFuture<NegotiationReply> onNegotiation(NegotiationRequest request);
+
+    // Optional terminal automation-state hooks; return Optional.empty() when unknown
+    default Optional<Boolean> workflowAutomated(boolean success) { return Optional.empty(); }
+    default Optional<Boolean> stepAutomated(String stepName, boolean success) { return Optional.empty(); }
 }
 ```
 
@@ -45,6 +52,8 @@ onTask returns final parts/metadata/extensions; the engine sends them without ge
 onSelfTask returns local TaskResult, onRoute independently allows or denies one conditional edge, and onNegotiation
 returns Send or Stop. Unconditional edges bypass onRoute and always run. Unimplemented callbacks fail explicitly. No
 echo-success, implicit route approval or automatic consent.
+`workflowAutomated`/`stepAutomated` flag the terminal automation state of a workflow or step for observability
+reporting; hosts without that information return the default `Optional.empty()`.
 See [Business callback contract](BUSINESS_CALLBACKS.md) for fields and working examples.
 
 ```java
@@ -92,24 +101,29 @@ Events come from three layers: the runner (lifecycle bracket), the executor (ste
 
 | Event                   | Layer              | When                                                     | Key Data                                                        |
 |-------------------------|--------------------|----------------------------------------------------------|-----------------------------------------------------------------|
-| `start`                 | runner             | Workflow begins                                          | `workflow`, `steps`                                             |
+| `start`                 | runner             | Workflow begins                                          | `workflow`, `steps`, `executionId`                              |
 | `step_start`            | executor           | Step begins                                              | `step`                                                          |
 | `task_request`          | executor           | A subtask is dispatched to `onTask`/`onSelfTask`         | `step`, `agent`, `task`                                         |
 | `task_response`         | executor           | Remote task completed or onSelfTask returned TaskResult  | `step`, `agent`, `task`, `outputs`                              |
-| `task_status_changed`   | executor           | Task status changed (pending → running → success/failed) | `step`, `agent`, `task`, `status`                               |
+| `task_status_changed`   | executor           | One final status reported when a task ends (success/failed/cancelled) | `step`, `subtask_index`, `agent`, `taskId`, `status`            |
 | `route_decision`        | executor           | Successful routing recorded for one outgoing edge        | `step`, `next`, `condition`, `conditional`, `allowed`, `reason` |
 | `step_complete`         | executor           | Step finished                                            | `step`, `results`                                               |
-| `workflow_complete`     | executor           | All steps finished                                       | `history`, `step_outputs`                                       |
+| `workflow_complete`     | executor           | Step graph finished (on success and on failure)          | `success`                                                       |
 | `agent_request`         | engine client      | Dispatch intent, not a wire observation                  | `agent`, `content`                                              |
 | `agent_response`        | engine client      | Remote response assembled                                | `agent`, `response`, `receivedMessages`                         |
 | `agent_status_update`   | engine client      | Agent SSE status update                                  | `agent`, `state`, `is_final`                                    |
 | `agent_artifact_update` | engine client      | Agent SSE artifact update                                | `agent`, `artifact_name`, `text`                                |
+| `agent_message_event`   | engine client      | Agent SSE standalone message (outside task lifecycle)    | `agent`, `role`, `text`                                         |
 | `negotiation_request`   | engine client      | Valid Propose enters host callback                       | `agent`, `request`, `exchange`                                  |
 | `negotiation_resolved`  | engine client      | Host Send passed association checks, not task success    | `agent`, `reply`, `exchange`                                    |
 | `negotiation_failed`    | engine client      | Local negotiation interaction failed                     | `agent`, `exchange`, `errorType`                                |
 | `complete`              | runner             | Workflow succeeded                                       | `history`, `step_outputs`                                       |
 | `error`                 | runner or executor | Workflow failed                                          | runner: `error`, `history`; executor: `step`, `results`         |
 | `close`                 | runner             | Cleanup done                                             | (empty)                                                         |
+
+`authorization_request`, `authorization_resolved` and `notification` are reserved constants in `EventType` only and are never
+reported on the event stream. Independent authorization results are handled through `ExtensionSender` return values, and
+subscription events through `NotificationSubscription` callbacks.
 
 ## 6. Mid-Level (Layer 1: WorkflowExecutor)
 
@@ -234,7 +248,7 @@ WorkflowEngineClientConfig.builder()
 | `token_ttl`          | No       | `3600`             | Token cache TTL (seconds)                 |
 | `auth_header`        | No       | `Authorization`    | Custom header name                        |
 | `auth_header_prefix` | No       | (empty)            | Prefix before token                       |
-| `accept_header`      | No       | -                  | Custom Accept header                      |
+| `accept_header`      | No       | -                  | Value of the `Accept` header (header name is fixed) |
 
 ## 8. SSL / TLS
 
@@ -304,9 +318,12 @@ Imports for the reactive adapter: `reactor.core.publisher.Mono/Flux` and `reacto
 
 ### Cancellation
 
-ExecutePsop.builder().execute() returns a CompletableFuture. Cancellation prevents late callback results from being
- sent and requests conversation cleanup. Host agents must separately cancel their own LLM/business work. A dispatched task already
-submitted may require an explicit cancelTask operation; local cancellation is not protocol Abort.
+`ExecutePsop.builder().execute()` returns a `CompletableFuture`. `cancel(true)` stops further local scheduling, ignores
+late callback results and cleans up executor-owned resources. Host agents must separately cancel their own LLM/business
+work. A dispatched task already submitted may require an explicit cancelTask operation; local cancellation is not
+protocol Abort or business rollback.
+A `get(timeout)` expiry does not cancel the Future automatically — cancel unfinished executions explicitly in a
+`finally` block. Cancellation does not close independent authorization/subscription channels.
 
 ## 11. Checklist
 
@@ -322,14 +339,14 @@ submitted may require an explicit cancelTask operation; local cancellation is no
 ### Pretty protocol log display
 
 Protocol logs default to pretty display: one header value per line and indented JSON bodies. SSE keeps event controls
-(id/event/comments); JSON appears between `=== SSE data(JSON display; not wire text) ===`
+(id/event/comments); JSON appears between `=== SSE data (JSON display; not wire text) ===`
 and `=== End SSE data ===`, without repeating `data:` on every JSON line. Event boundaries remain separate. Set the
 environment variable or JVM property `WORKFLOW_ENGINE_PROTOCOL_PRETTY=false` to retain redacted raw body text.
 Formatting changes presentation only (JSON whitespace and SSE display labels), never transmitted bytes, metadata, number
  tokens or extension headers. The raw observer content remains unchanged. SSE pretty output is a display, not a
  replayable packet capture. Escaped newlines inside JSON strings stay escaped; invalid/incomplete or non-JSON content
  stays raw. Redaction and capacity limits still apply. To verify negotiation traffic, look for
- `A2A-Extensions: .../Negotiation-T/v1`, the matching metadata key and `negotiationContext`; there is no dedicated
- Negotiation-T HTTP header.
+  `A2A-Extensions: .../Negotiation-T/v1`, the matching metadata key and `negotiationContext`; there is no dedicated
+  Negotiation-T HTTP header. Do not search only for the uppercase `NEGOTIATION-T` label.
 
 Java enum constants are ALL_SUCCESS/ANY_SUCCESS/SELF_LOOP; their display/wire values are AllSuccess/AnySuccess/SelfLoop. StepType.fromValue accepts both forms. They are not extra step types.

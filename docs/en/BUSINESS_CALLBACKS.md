@@ -8,10 +8,16 @@ The business contracts are independent of the transport runtime.
 
 ```java
 interface ControlPoint {
+    static Builder builder();
+
     CompletableFuture<MessageContent> onTask(TaskRequest request);
     CompletableFuture<TaskResult> onSelfTask(TaskRequest request);
     CompletableFuture<RouteDecision> onRoute(RouteRequest request);
     CompletableFuture<NegotiationReply> onNegotiation(NegotiationRequest request);
+
+    // Optional terminal automation-state hooks; return Optional.empty() when unknown
+    default Optional<Boolean> workflowAutomated(boolean success) { return Optional.empty(); }
+    default Optional<Boolean> stepAutomated(String stepName, boolean success) { return Optional.empty(); }
 }
 ```
 
@@ -19,6 +25,8 @@ onTask returns final parts/metadata/extensions; the engine sends them without ge
 onSelfTask returns local TaskResult, onRoute independently allows or denies one conditional edge, and onNegotiation
 returns Send or Stop. Unconditional edges bypass onRoute and always run. Unimplemented callbacks fail explicitly. No
 echo-success, implicit route approval or automatic consent.
+`workflowAutomated`/`stepAutomated` are terminal automation-state query hooks for observability reporting;
+hosts without that information return the default `Optional.empty()`.
 See the callback fields and examples below.
 
 ```java
@@ -68,7 +76,8 @@ agent's input.
 
 The window is stepName → taskResults[] → outputs[] / receivedMessages[]. TaskExecutionResult also retains agentName,
 skill, logical taskId, taskDescription, status, error, errorCode and errorDetails. Multiple subtasks remain
-distinguishable. Nested arrays remain one output value; there is no requirement that outputs originated from an LLM.
+distinguishable. Nested arrays remain one output value; outputs need not originate from an LLM, nor follow any
+domain-specific template.
 
 ## 3. Final message and complete response
 
@@ -152,7 +161,7 @@ task success, even if the dispatched agent acknowledges it with COMPLETED.
 Host policy may call validateProposePromptAndDataFilling and typed fromData or natural-language SDK generation. It must
 not invent missing business facts. Supply only requested fields from the current task's authoritative input. Map SDK
 business exceptions to BusinessFailure(code, safeMessage, safeDetails) in host code. The engine does not recognize
-SDK-specific content exception classes.
+SDK-specific content exception classes and never persists the original exception, which may contain sensitive data.
 
 ## 6. Routing, concurrency and failures
 
@@ -185,7 +194,8 @@ onRoute receives one conditional edge per call and reads this step's fresh resul
 
 ```java
 .onRoute(request -> {
-    // Different edges may call back concurrently: read only the request, share no mutable state
+    // Same-step edges are initiated sequentially today, but callbacks may still run concurrently
+    // with other task/step callbacks: read only the request, share no mutable state
     String diagnosis = request.currentResults().stream()
         .flatMap(r -> r.outputs().stream().map(String::valueOf))
         .findFirst()
@@ -211,7 +221,9 @@ In this example the unconditional `notify` edge always activates; the two condit
 and may fan out together with it. Replace the business check with real parsing of `currentResults()` outputs (structured
 output comes as JSON in outputs; natural-language output calls for text matching or the host's own judgement).
 
-Callbacks for different conditional edges may run concurrently; do not hold shared mutable current-task state. Each
+The callback contract requires implementations to support concurrent calls (across tasks and conditional edges); the
+current implementation initiates same-step edges sequentially, while cross-task/step callbacks still run concurrently.
+Do not hold shared mutable current-task state. Each
 workflow task activation
 (preparation and dispatch combined) is bounded by the client timeout (default sendTimeoutSeconds=600). Routing has a
 callback timeout; task interaction/negotiation additionally has its own total wait deadline. Cancellation/timeout
@@ -271,9 +283,11 @@ not the engine. Each role calls only the APIs needed for the message it owns.
 
 For natural-language inputs choose generateTaskPromptFromText(text, templateUri), generateAuthPromptFromText(text,
 templateUri), or generateNotificationPromptFromText(text, templateUri). Negotiation also offers phase-specific FromText
-and typed FromData alternatives. Structured generation may still call the SDK's configured LLM. Wrap the returned
-MetadataContent with A2atMessages.from(generated, List.of(new TextPart("business summary"))). Preserve full metadata,
-including templateUri and negotiationContext; provide nonempty parts. The parts summary is not the formal extension
+and typed FromData alternatives. These are input-style choices, not a pipeline that every message must run end to end.
+Structured generation may still call the SDK's configured LLM, so it is not model-free either. Wrap the returned
+MetadataContent with A2atMessages.from(generated, List.of(new TextPart("business summary"))). Preserve full metadata —
+do not copy only promptText and drop templateUri, negotiationContext or the extension URI; provide nonempty parts. The
+parts summary is not the formal extension
 validation input.
 
 Replies must match A2A task/context IDs and negotiation id/round/maxRounds. Formal text comes from Negotiation-T

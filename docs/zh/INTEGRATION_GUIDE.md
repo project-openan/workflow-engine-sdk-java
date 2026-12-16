@@ -1,12 +1,19 @@
 # A2A-T 工作流执行引擎 - 二次开发集成指南
 
-> **发布边界**：Maven Central 最新发布为 `0.1.1`（标签 v0.1.1，952cde2）。本文按当前源码说明；中心独立 HTTP 认证/TLS、PSOP 账号登录及通知结果状态无关处理是在该标签之后加入，尚未发布。使用这些能力需构建精确检视源码的独立版本，不能覆盖已发布坐标。源码 revision=0.1.0-SNAPSHOT 是开发坐标，不是更新的正式版本。
+> **发布边界**：Maven Central 最新发布为 `0.1.2`（标签 v0.1.2，c926446）。本文按当前源码说明；中心独立 HTTP 认证/TLS、PSOP 账号登录及通知结果状态无关处理均已随 `0.1.2` 发布。源码 revision=0.1.0-SNAPSHOT 是开发坐标，不是更新的正式版本。
 
 ## 1. 概述
 
 A2A-T 工作流执行引擎是一个 Java SDK，用于基于 A2A 协议和 A2A-T 电信扩展编排多智能体工作流。
 
 引擎处理 A2A 信封、消息收发、流式响应、协商关联、认证和 TLS；宿主负责最终内容生成、语义校验和业务决策。
+
+### 观测边界
+
+宿主提供 OpenAN `Observability` 实例时，本 SDK 仅记录工作流与步骤信号（信号名形如 `a2at.workflow`、
+`a2at.step.<name>`，实际导出名以外部 ObservabilitySdk 为准）、工作流/步骤指标及其生命周期日志。A2A 与
+A2A-T 协议信号仍由各自 SDK 负责，同一协议操作不会被重复导出。宿主为整个应用启动并关闭一次
+`ObservabilitySdk`，再将 `sdk.observe()` 注入各参与 SDK。
 
 ## 2. 环境要求
 
@@ -22,11 +29,11 @@ A2A-T 工作流执行引擎是一个 Java SDK，用于基于 A2A 协议和 A2A-T
 <dependency>
     <groupId>net.openan.workflow.sdk</groupId>
     <artifactId>workflow-engine</artifactId>
-    <version>0.1.1</version>
+    <version>0.1.2</version>
 </dependency>
 ```
 
-`0.1.1` 已发布到 Maven Central；当前仓库构建版本为 `0.1.0-SNAPSHOT`。
+`0.1.2` 已发布到 Maven Central；当前仓库构建版本为 `0.1.0-SNAPSHOT`。
 
 ## 4. 快速上手
 
@@ -82,7 +89,7 @@ Workflow workflow = Workflow.builder()
 ### 4.2 加载 AgentCard
 
 ```java
-// 方式一：从 JSON 文件加载
+// 方式一：从 JSON 文件加载（my_agent.json 为示意路径，替换为实际 AgentCard JSON）
 ObjectMapper mapper = new ObjectMapper()
                 .registerModule(new AgentCardJacksonModule());
 AgentCard card = mapper.readValue(
@@ -106,16 +113,24 @@ RegistryClient 默认设置覆盖正文读取的 30 秒截止时间；可使用
 
 ```java
 interface ControlPoint {
+    static Builder builder();
+
     CompletableFuture<MessageContent> onTask(TaskRequest request);
     CompletableFuture<TaskResult> onSelfTask(TaskRequest request);
     CompletableFuture<RouteDecision> onRoute(RouteRequest request);
     CompletableFuture<NegotiationReply> onNegotiation(NegotiationRequest request);
+
+    // 可选终态自动化状态钩子；未知时返回 Optional.empty()
+    default Optional<Boolean> workflowAutomated(boolean success) { return Optional.empty(); }
+    default Optional<Boolean> stepAutomated(String stepName, boolean success) { return Optional.empty(); }
 }
 ```
 
 onTask 返回最终 parts/metadata/extensions，引擎封装发送，不再生成或改写内容。onSelfTask 返回本地 TaskResult；onRoute
 对一条条件边独立返回放行或拒绝；onNegotiation 返回 Send 或 Stop。无条件边不调用 onRoute 并始终放行。未实现的回调明确失败，
 不回显成功、不默认放行条件边、不自动同意。
+`workflowAutomated`/`stepAutomated` 供观测上报标注工作流或步骤的终态自动化状态；宿主无该信息时返回默认的
+`Optional.empty()`。
 字段与完整示例见 [业务回调集成契约](BUSINESS_CALLBACKS.md)。
 
 ```java
@@ -155,6 +170,33 @@ try {
 }
 ```
 
+Observability SDK 已发布到 Maven Central，Maven 在常规依赖解析中即可拉取
+`net.openan:observability-sdk:0.0.1-rc.1`。宿主持有 `ObservabilitySdk` 的生命周期；引擎只接收 `sdk.observe()`。
+workflow-engine 依赖使用 OTLP/gRPC exporter，不含 HTTP/protobuf sender。保持默认 `grpc` 协议
+（或设置 `OTEL_EXPORTER_OTLP_PROTOCOL=grpc`）。
+
+```java
+try (var observabilitySdk = ObservabilitySdk.start(SdkConfig.builder()
+        .serviceName("workflow-engine-host")
+        .build())) {
+    ExecutionResult result = ExecutePsop.builder()
+            .psop(workflow)
+            .controlPoint(callbacks)
+            .observability(observabilitySdk.observe())
+            .execute()
+            .get(10, TimeUnit.MINUTES);
+}
+```
+
+Spring Boot 应用配置以下项并注入 `WorkflowExecutionFactory`；`factory.builder()` 已包含 Observability API。
+
+```yaml
+a2at:
+  observability:
+    enabled: true
+    service-name: workflow-engine-host
+```
+
 必填项：`psop`、`controlPoint`。其余配置项都有默认值。
 
 若宿主传入已配置好的 `engineClient`，AgentCard、runtime、TLS 和 credentials 均由该 client 负责，不要再设置对应的
@@ -192,6 +234,7 @@ provider，不覆盖模板，也不是生产失败兜底。
 
 - 加密密码使用 `enc:<iv>:<ciphertext>` 格式，密钥来自 `A2AT_CRED_KEY`
 - 也接受明文密码（不加 `enc:` 前缀）
+- `method` 为透传的登录 HTTP 方法，默认 `POST`（仓库样例使用 `PUT`）
 - Token 自动缓存和刷新
 
 ### 5.2.1 凭证加密与密钥管理
@@ -239,7 +282,8 @@ java -cp workflow-engine/target/workflow-engine-0.1.0.jar dev.openan.workflow.en
 enc:uHQcTeKZMVNRM9Ga:o5vm4weRozBXBs04phrLq7j7+/yRVyDsrw==
 ```
 
-将输出结果填入凭证 JSON 的 `value` 字段。
+将输出结果填入凭证 JSON 的 `request_fields` 任意字段的值（如上方示例的 `password`，仓库样例 `spn_agent_credentials.example.json`
+使用 `value` 字段名）。引擎对 `request_fields` 的所有值统一做 `enc:` 解密，字段名不限。
 
 **更换密钥**
 
@@ -586,9 +630,9 @@ HostQuickStart 使用 `REGISTRY_API_TOKEN` 完成注册中心发现认证。
 
 1. 确认中心已导入 Demo 的 SPN PSOP。启动 `SpringSpnDemo` 时沿用 `ORCH_URL` 和加载 PSOP 所用的中心账户及 TLS 配置。中心在返回已发布的
    PSOP 时提供修订号和上报身份。SDK 从同一个地址派生 `/api/v1/execution-events`，复用现有鉴权和 TLS，并自动上报。
-2. Demo 按任务意图调用中心检索（`POST /api/v1/orchestrate/search`，`top_n=3`）取得 PSOP ID，再加载该 PSOP 的定义与修订号。PSOP
+2. Demo 按任务意图调用中心检索（`POST /api/v1/orchestrate/search`，`top_n=10`）取得 PSOP ID，再加载该 PSOP 的定义与修订号。PSOP
    不由配置指定：写死 ID 会绕过检索，也会掩盖检索失效。无候选结果时不会改为执行另一条工作流。在线运行使用默认的非离线模式。
-   宿主只执行声明由自己执行的 PSOP。定义用 `workflow_host` 声明宿主，旧定义以 `SelfLoop` 步骤里唯一的 Agent 名代之，两者
+   宿主优先执行声明由自己执行的 PSOP；无宿主声明的候选会被回退执行，声明给其他宿主的 PSOP 被跳过。定义用 `workflow_host` 声明宿主，旧定义以 `SelfLoop` 步骤里唯一的 Agent 名代之，两者
    都由 `Workflow.declaredHost()` 解析。候选按相关度依次检查，并使用 Workbench 本地 AgentCard 的名称校验宿主。
    样例可按任务意图检索编排中心内置的传输工作台 SPN 示例，也可检索中心发布的其他同宿主 PSOP。
 3. 编排中心按节点回放执行状态、脱敏后的业务请求摘要、Agent 答复和宿主本地节点的文本输出。请求摘要最多 2000 字符，结果正文最多
@@ -689,7 +733,7 @@ contextId 与 executionId，供跨层定位。已识别的 A2A 错误使用 WARN
 | `WorkflowEngineClient` / `DefaultWorkflowEngineClient` | 工作流与独立任务交互                                          |
 | `ExtensionSender` / `DefaultExtensionSender`           | 独立 Authorization-T 操作与 Notification-T 长连接订阅         |
 | `A2ATransport`                                         | 共享通信层（A2A Java 客户端 runtime、认证、SSE 消费）         |
-| `WorkflowEngineClientConfig`                           | 配置（SSL、认证、A2A-T、协商轮数、自定义 Handler）            |
+| `WorkflowEngineClientConfig`                           | 配置（TLS、凭证、超时截止、发送执行器限制、协商交互预算、首选协议） |
 | `AuthProvider`                                         | 自定义认证                                                    |
 | `EventCallback` / `EventType`                          | 事件回调                                                      |
 | `LoadPsop` / `RegistryClient`                          | 工作流加载 / AgentCard 获取                                   |
