@@ -42,6 +42,7 @@ flowchart TB
         CALLER["外部 A2A 请求方<br/>任务请求与最终响应"]:::external
         REG["注册中心<br/>AgentCard 发布与发现"]:::external
         ORCH["编排中心<br/>工作流检索与加载"]:::external
+        OBSEXT["观测后端<br/>OTLP traces、metrics 与 logs"]:::external
     end
 
     subgraph HOST["宿主智能体"]
@@ -55,6 +56,8 @@ flowchart TB
             RUN["工作流协议调度<br/>ExecutePsop → WorkflowExecutor<br/>Task-T + Negotiation-T"]:::sdk
             CALLBACK["宿主回调接口<br/>ControlPoint / EventCallback / onFinish"]:::sdk
             EXT["流程外协议操作<br/>ExtensionSender<br/>Authorization-T / Notification-T"]:::sdk
+            REPORT["执行上报<br/>CenterExecutionReporting → ExecutionReporter<br/>持久化 spool · CloudEvents"]:::sdk
+            OBSV["工作流观测<br/>WorkflowObservability<br/>spans · metrics · logs"]:::sdk
         end
 
         BIZ["宿主业务实现<br/>内容、路由、汇总、持久化与通知处理"]:::host
@@ -83,6 +86,11 @@ flowchart TB
     ADAPTER -->|" 独立业务时机 "| EXT
     RUN <-->|"Task-T；必要时 Negotiation-T"| AGENTS
     EXT <-->|"Authorization-T / Notification-T"| AGENTS
+    RUN -->|"运行事件（尽力而为）"| REPORT
+    REPORT -->|"POST /api/v1/execution-events"| ORCH
+    ADAPTER -->|"宿主 Observability"| OBSV
+    RUN -->|"工作流与步骤信号"| OBSV
+    OBSV -->|"OTLP"| OBSEXT
     BIZ -->|"最终业务结果"| ENTRY
 ```
 
@@ -96,7 +104,7 @@ flowchart TB
 5. Authorization-T 与 Notification-T 由宿主智能体在独立业务时机通过 `ExtensionSender` 触发，不属于 DAG，也不与工作流任务复用 transport/runtime/context。
 
 本地 AgentCard 文件与代码内构建的示例 Workflow 只是开发测试资源，不代表生产发现或容灾策略。图的可编辑源文件见
-[`docs/diagrams/workflow-engine-surrounding-systems.mmd`](../diagrams/workflow-engine-surrounding-systems.mmd)。
+[`docs/diagrams/workflow-engine-surrounding-systems.mmd`](../diagrams/workflow-engine-surrounding-systems.mmd)（英文标签）；本文内嵌图为对应的中文翻译版本。
 
 ---
 
@@ -179,8 +187,8 @@ flowchart TB
 包）不引用任何 A2A-T SDK 类型，该边界由 `ContentDependencyBoundaryTest` 架构测试守护；client 协议
 适配层（A2ATExtension、A2atMessages、DefaultWorkflowEngineClient）是引擎内引用 a2a-t-sdk 的唯一
 位置；与被调度智能体的 Task-T、Negotiation-T、Authorization-T、Notification-T 四类交互全部
-经 a2a-java-sdk 传输，授权与订阅使用独立于工作流的通道；编排中心与注册中心仅在工作流定义检索和
-AgentCard 获取时被引擎客户端访问，检索与选择策略属宿主职责。任务创建前被对端以非 2xx 和标准
+经 a2a-java-sdk 传输，授权与订阅使用独立于工作流的通道；编排中心与注册中心仅在工作流定义检索、
+AgentCard 获取与执行上报时被引擎客户端访问，检索与选择策略属宿主职责。任务创建前被对端以非 2xx 和标准
 A2A 错误信封拒绝的调用，由传输层识别并投影为稳定错误码（`a2a.<reason>`），不进入协商、不自动重试；
 任务创建后的业务失败仍以 HTTP 200 和 `TASK_STATE_FAILED` 携带失败证据上报。任务下发后，若回调超时
 或工作流已被取消，迟到完成的结果会被忽略，不再发送到远端。
@@ -215,7 +223,9 @@ schema；业务自行决定怎么消费。详见 [回调契约](BUSINESS_CALLBAC
 ### 3.4 spring-boot-starter 服务端自动装配
 
 仓库是包含 `workflow-engine`、`spring-boot-starter`、`samples` 三个模块的 Maven 多模块工程。 `spring-boot-starter` 面向 A2A
-**服务端**（被调度智能体一侧），与上文的客户端／工作流侧引擎相互独立，不在分层架构内。
+**服务端**（被调度智能体一侧），与上文的客户端／工作流侧引擎相互独立，不在分层架构内。该模块同时承载客户端／工作流侧的
+观测自动装配（`a2at.observability`），由它启动宿主的 `ObservabilitySdk` 并暴露 `WorkflowExecutionFactory`；服务端与工作流侧
+注册的 Bean 互不重叠。
 
 在 Spring Boot Web 应用中，`A2AAutoConfiguration` 在 `@ConditionalOnWebApplication`、`@ConditionalOnClass(AgentExecutor)` 且
 `a2at.server.enabled=true` 时，把 A2A SDK 服务端组件（任务存储、事件总线、请求/REST 处理器等，均为 `@ConditionalOnMissingBean`）
@@ -223,6 +233,23 @@ schema；业务自行决定怎么消费。详见 [回调契约](BUSINESS_CALLBAC
 `A2ASlashActionAliasController` 为拒绝冒号路径的网关提供斜杠动作别名。配置属性由 `A2AProperties`（前缀 `a2at.server`）承载。
 `WorkflowObservabilityAutoConfiguration` 与 `WorkflowObservabilityProperties`（前缀 `a2at.observability`）提供观测上报的自动装配。
 属性表与 Bean 清单见 [API 参考](API_REFERENCE.md)。
+
+### 3.5 执行上报与可观测性
+
+执行上报是调度内核之外的一条独立、故障开放路径。`ExecutePsop` 通过 `ObservationSink` 接缝访问上报器并保护每次调用，
+因此上报失败最多丢失一条报告，不影响执行结果或宿主可见事件流。`CenterExecutionReporting` 复用编排中心连接，并为第一个
+带发布修订且中心签发上报身份（`execution_reporting_source`）的 PSOP 创建一个 `ExecutionReporter`。上报器把有序
+CloudEvents 写入按宿主隔离的持久化 spool（默认 `~/.openan/execution-events`），批量发送到
+`POST /api/v1/execution-events`，仅在中心确认后移除；无法通过重试解决的冲突与 `EXECUTION_CLOSED` 会把运行标记为拒绝，
+而不是永久重试。`ContentCapture` 负责披露策略：自动上报保留可读摘要且不含结构化输出，显式白名单或
+`ContentCapture.all()` 才启用结构化回放。上报批次在 401 后重试一次；业务写请求不会重放。
+
+工作流观测同样由宿主持有：宿主启动并关闭 `ObservabilitySdk`，通过 `ExecutePsop.Builder.observability(...)` 或
+`WorkflowExecutionFactory` 注入 `sdk.observe()`。`WorkflowObservability` 为每次运行创建 `workflow` 与
+`step.<name>` span，记录 `workflow.duration`/`step.duration`（秒）、`workflow.count`/`step.count` 与生命周期日志，
+并传播步骤 trace 上下文。`ControlPoint.workflowAutomated`/`stepAutomated` 的终态自动化状态仅在 Observability SDK
+版本定义 `workflow.automated`/`workflow.step.automated` 时发送；当前发布的 `0.0.1-rc.1` 未定义。`spring-boot-starter`
+在 `a2at.observability.enabled=true` 时可自动装配该 SDK、`Observability` Bean 与 `WorkflowExecutionFactory`。
 
 ---
 
@@ -353,7 +380,8 @@ sequenceDiagram
 
 workflow-engine：A2A Java `1.2.0.Final`（REST/JSON-RPC/gRPC）、匹配的 gRPC runtime、
 `net.openan.a2a-t.sdk:a2a-t-core:1.1.1`、`net.openan:observability-sdk:0.0.1-rc.1`（随引擎传递引入，供 `ExecutePsop` 与
-`WorkflowExecutionFactory` 上报观测）、Jackson、SLF4J，另以 provided 作用域使用 Lombok。 纯引擎消费者不会传递引入 A2A-T client/server、LLM、prompt 或
+`WorkflowExecutionFactory` 上报观测）、Jackson、SLF4J，另以 provided 作用域使用 Lombok。执行上报使用 JDK HTTP 客户端、本地持久化
+spool 与中心的 `POST /api/v1/execution-events`，不引入第三方传输依赖。纯引擎消费者不会传递引入 A2A-T client/server、LLM、prompt 或
 resources。宿主智能体显式依赖 a2a-t-client，校验接收内容的被调度智能体服务另依赖 a2a-t-server。`spring-boot-starter` 模块在此之上
 引入 `a2a-java-sdk-server-common`、`a2a-java-sdk-transport-rest` 与 `spring-boot-starter-web`/`spring-boot-autoconfigure`。
 注册中心和编排中心由宿主调用，可选择
@@ -364,3 +392,4 @@ RegistryClient/LoadPsop 辅助接口或自己的实现。 模板和 slot schema 
 最终内容与协议调度分离，宿主不自行维护 A2A 信封。 本地多输出和远端完整证据统一进入下游窗口，不丢失 metadata、不拍平数组。
 协商回复内容归业务，任务关联／去重／有界等待归引擎；本地 Stop 与协议 Abort 分离。 任务创建前的协议错误按标准
 A2A 错误信封投影为稳定错误码，任务创建后的业务失败随任务终态上报。 独立授权和通知不成为工作流前提；各传输运行时实例独立，共享同一回调契约。 协议日志在实际边界采集并强制脱敏，详情见 [集成指南](INTEGRATION_GUIDE.md)。
+执行上报为尽力而为，不会改变运行结果或宿主可见事件；观测消费宿主持有的 `Observability` 实例，不会启动或关闭宿主的 SDK。

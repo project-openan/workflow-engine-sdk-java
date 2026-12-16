@@ -4,7 +4,7 @@
 
 | Version | Supported          |
 |---------|--------------------|
-| Latest released 0.1.x | Report vulnerabilities against the latest release; fixes are evaluated on main |
+| Latest released 1.0.x | Report vulnerabilities against the latest release; fixes are evaluated on main |
 | Older releases | Upgrade; no separate backport guarantee is documented |
 
 ## Reporting a Vulnerability
@@ -37,5 +37,6 @@ credited in the release notes.
 
 - **TLS/HTTPS**: All agent communication supports HTTPS with configurable certificate verification. Self-signed
   certificates should be trusted through
-  `caCertsPath`; `sslVerify(false)` is limited to controlled local diagnostics and does not disable hostname
-  verification.
+  `caCertsPath`. `sslVerify(false)` is limited to controlled local diagnostics: for HTTP+JSON and JSON-RPC it disables
+  certificate-chain checks but still verifies the hostname; for the default gRPC transport it selects plaintext HTTP/2
+  and therefore removes TLS protection entirely. Never use it for production endpoints.

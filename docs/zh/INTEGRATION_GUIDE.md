@@ -1,6 +1,6 @@
 # A2A-T 工作流执行引擎 - 二次开发集成指南
 
-> **发布边界**：Maven Central 最新发布为 `0.1.2`（标签 v0.1.2，c926446）。本文按当前源码说明；中心独立 HTTP 认证/TLS、PSOP 账号登录及通知结果状态无关处理均已随 `0.1.2` 发布。源码 revision=0.1.0-SNAPSHOT 是开发坐标，不是更新的正式版本。
+> **发布边界**：`1.0.0` 是本次提交准备的发布版本（标签 `v1.0.0`）；推送该标签后由发布流程发布到 Maven Central，Maven Central 目前已发布 `0.1.2` 及更早版本。本文按当前源码说明：中心独立 HTTP 认证/TLS、PSOP 账号登录、通知结果状态无关处理、执行上报与工作流观测均已包含在 `1.0.0` 中。源码 revision=1.0.0-SNAPSHOT 是开发坐标，不是更新的正式版本。
 
 ## 1. 概述
 
@@ -10,10 +10,10 @@ A2A-T 工作流执行引擎是一个 Java SDK，用于基于 A2A 协议和 A2A-T
 
 ### 观测边界
 
-宿主提供 OpenAN `Observability` 实例时，本 SDK 仅记录工作流与步骤信号（信号名形如 `a2at.workflow`、
-`a2at.step.<name>`，实际导出名以外部 ObservabilitySdk 为准）、工作流/步骤指标及其生命周期日志。A2A 与
-A2A-T 协议信号仍由各自 SDK 负责，同一协议操作不会被重复导出。宿主为整个应用启动并关闭一次
-`ObservabilitySdk`，再将 `sdk.observe()` 注入各参与 SDK。
+宿主提供 OpenAN `Observability` 实例时，本 SDK 记录工作流与步骤信号（传给 SDK 的 span 名为 `workflow`、
+`step.<name>`，实际导出的 OTel 名称以 ObservabilitySdk 定义为准）、`workflow.duration`/`step.duration` 与
+`workflow.count`/`step.count` 指标及其生命周期日志。A2A 与 A2A-T 协议信号仍由各自 SDK 负责，同一协议操作不会被
+重复导出。宿主为整个应用启动并关闭一次 `ObservabilitySdk`，再将 `sdk.observe()` 注入各参与 SDK。
 
 ## 2. 环境要求
 
@@ -29,11 +29,11 @@ A2A-T 协议信号仍由各自 SDK 负责，同一协议操作不会被重复导
 <dependency>
     <groupId>net.openan.workflow.sdk</groupId>
     <artifactId>workflow-engine</artifactId>
-    <version>0.1.2</version>
+    <version>1.0.0</version>
 </dependency>
 ```
 
-`0.1.2` 已发布到 Maven Central；当前仓库构建版本为 `0.1.0-SNAPSHOT`。
+推送 `v1.0.0` 标签后由发布流程将 `1.0.0` 发布到 Maven Central；当前仓库构建版本为 `1.0.0-SNAPSHOT`。
 
 ## 4. 快速上手
 
@@ -263,17 +263,17 @@ A2AT_CRED_KEY=4f8a2b1c3d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b
 
 **加密密码**
 
-先执行 `mvn -pl workflow-engine -am "-Drevision=0.1.0" package`，以下命令在仓库根目录运行，仅需 SDK jar 和 JDK。
+先执行 `mvn -pl workflow-engine -am "-Drevision=1.0.0" package`，以下命令在仓库根目录运行，仅需 SDK jar 和 JDK。
 `set` 是 Windows cmd 语法，PowerShell 应使用 `$env:A2AT_CRED_KEY='...'`。
 以下参数仅用于演示；命令行口令/密钥可能进入终端历史和进程参数。生产应由集成方安全读取密钥并调用 Java 加密 API。
 
 ```bash
 # 方式一：先设置环境变量
 set A2AT_CRED_KEY=4f8a2b1c3d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b
-java -cp workflow-engine/target/workflow-engine-0.1.0.jar dev.openan.workflow.engine.client.CredentialCrypto "Admin@123"
+java -cp workflow-engine/target/workflow-engine-1.0.0.jar dev.openan.workflow.engine.client.CredentialCrypto "Admin@123"
 
 # 方式二：密钥作为第二个参数
-java -cp workflow-engine/target/workflow-engine-0.1.0.jar dev.openan.workflow.engine.client.CredentialCrypto "Admin@123" 4f8a2b1c3d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b
+java -cp workflow-engine/target/workflow-engine-1.0.0.jar dev.openan.workflow.engine.client.CredentialCrypto "Admin@123" 4f8a2b1c3d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b
 ```
 
 输出：
@@ -289,7 +289,7 @@ enc:uHQcTeKZMVNRM9Ga:o5vm4weRozBXBs04phrLq7j7+/yRVyDsrw==
 
 1. 生成新密钥：`openssl rand -hex 32`
 2. 更新集成方密钥存储及显式 `credentialEncryptionKey`，或 OS/JVM 的 `A2AT_CRED_KEY`；引擎不自动加载 `.env`
-3. 用新密钥重新加密所有密码：`java -cp workflow-engine/target/workflow-engine-0.1.0.jar dev.openan.workflow.engine.client.CredentialCrypto "明文密码" 新密钥`
+3. 用新密钥重新加密所有密码：`java -cp workflow-engine/target/workflow-engine-1.0.0.jar dev.openan.workflow.engine.client.CredentialCrypto "明文密码" 新密钥`
 4. 将新的 `enc:...` 结果更新到凭证 JSON 文件
 
 > `.env` 文件不应提交到版本库，建议加入 `.gitignore`。
@@ -476,7 +476,8 @@ A2A 业务事件的 `eventCount`。需要判断最后一条业务消息时间时
 
 `WorkflowEngineClientConfig.notificationAckTimeoutSeconds` 控制首次订阅 ACK 的等待时间，默认 300 秒；Spring 示例可通过
 `a2a.notification-ack-timeout-seconds` 或环境变量 `A2A_NOTIFICATION_ACK_TIMEOUT_SECONDS` 覆盖。该参数不控制 ACK 后的 SSE
-空闲时间。
+空闲时间。`WorkflowEngineClientConfig.sendTimeoutSeconds`（默认 600 秒）控制任务交互/回调与路由回调预算、SSE 等待，以及
+ACK 后的 Notification-T 空闲窗口。
 
 ## 8. HTTPS 配置
 
@@ -537,7 +538,7 @@ EventCallback callback = new EventCallback() {
         switch (eventType) {
             case EventType.STEP_START -> System.out.println("步骤开始: " + data.get("step"));
             case EventType.TASK_STATUS_CHANGED -> System.out.println(
-                    data.get("agent") + " 状态: " + data.get("state"));
+                    data.get("agent") + " 状态: " + data.get("status"));
             case EventType.NEGOTIATION_REQUEST -> System.out.println(
                     "协商请求来自 " + data.get("agent"));
             case EventType.COMPLETE -> System.out.println("工作流执行完成");
@@ -551,7 +552,8 @@ ExecutePsop.builder()
 ```
 
 常用事件类型：`START`、`STEP_START`、`TASK_REQUEST`、`TASK_RESPONSE`、
-`TASK_STATUS_CHANGED`、`STEP_COMPLETE`、`NEGOTIATION_REQUEST`、
+`TASK_STATUS_CHANGED`、`AGENT_REQUEST`、`AGENT_RESPONSE`、`AGENT_STATUS_UPDATE`、
+`AGENT_ARTIFACT_UPDATE`、`AGENT_MESSAGE_EVENT`、`STEP_COMPLETE`、`NEGOTIATION_REQUEST`、
 `NEGOTIATION_RESOLVED`、`NEGOTIATION_FAILED`、`ROUTE_DECISION`、
 `WORKFLOW_COMPLETE`、`COMPLETE`、`ERROR`、`CLOSE`。
 
@@ -606,13 +608,13 @@ LoadPsop 不修改 JVM 全局 SSLContext、默认 SocketFactory 或 HostnameVeri
 
 SpringSpnDemo 使用 `ORCH_USERNAME`、`ORCH_PASSWORD`（与登录页面相同的账号）、
 `ORCH_VERIFY_SERVER`（默认 true）及可选 `ORCH_CA_CERTS_PATH`，不复用
-`A2A_SSL_VERIFY` 或智能体/Order 凭据。密码通过外部 Secret 注入，不写入提交的
+`A2A_SSL_VERIFY` 或被调度智能体凭据。密码通过外部 Secret 注入，不写入提交的
 YAML 或命令行参数。共享账号提供器首次调用时向 `POST /api/v1/auth/token`
 发送 `{username, password}` JSON，按 `expires_in` 缓存 `access_token`；到期后
 重新登录。该第一方接口不是 OAuth2 密码授权或 refresh-token 服务。
 
-只有 PSOP 加载/搜索在 401 后允许刷新凭据并最多重试一次；403、429、服务错误、
-TLS/网络失败和登录拒绝均不重试。凭据限定在配置的编排中心 PSOP API，不进入
+PSOP 加载/搜索与执行上报批次在 401 后允许刷新凭据并最多重试一次；403、429、服务错误、
+TLS/网络失败和登录拒绝均不重试。凭据限定在配置的编排中心的 PSOP API 与 `/api/v1/execution-events`，不进入
 查询参数或 Cookie，不发往其他来源。登录和 PSOP 使用相同的中心 TLS 策略；
 关闭服务端证书校验不关闭账号鉴权。HTTP 用于隔离联调，但会明文传输密码，
 部署应优先使用校验对端的 HTTPS。多个执行共享同一 `OrchestrationAccountAuth`
@@ -724,7 +726,51 @@ contextId 与 executionId，供跨层定位。已识别的 A2A 错误使用 WARN
 未知异常保留 ERROR 堆栈；错误详情中的已知凭据及 Bearer/Basic 值脱敏。
 日志开关、pretty 展示和观察回调不会改变任务结果。
 
-## 15. 接口一览
+## 15. 执行上报与可观测性
+
+### 15.1 向编排中心上报执行
+
+SDK 可将每次执行按顺序以 CloudEvents 上报到编排中心 `POST /api/v1/execution-events`。上报是尽力而为的：启动、捕获或送达失败不会改变执行结果、事件流或宿主回调。
+
+使用 `LoadPsop.loadForExecution(...)` 同时读取 PSOP 与中心签发的上报身份（`execution_reporting_source`）。每个宿主进程创建一个 `CenterExecutionReporting` 会话，传入中心地址、同一套中心认证（`HttpAuthProvider`，例如 `OrchestrationAccountAuth`）和同一 `TlsPolicy`；它会推导事件端点并在所有运行间复用该连接。`forPsop` 为第一个携带 revision 与有效上报身份的 PSOP 返回上报器；未授权上报（原因只记录一次）或会话期间身份变化时返回 `null`。
+
+```java
+LoadPsop.LoadedPsop loaded = LoadPsop.loadForExecution(centerUrl, psopId, centerAuth, centerTls);
+CenterExecutionReporting reporting = new CenterExecutionReporting(centerUrl, centerAuth, centerTls);
+try {
+  ExecutionReporter reporter = reporting.forPsop(loaded);  // 未授权上报时为 null
+  ExecutePsop.builder()
+      .psop(loaded.workflow())
+      .agentCards(cards)
+      .controlPoint(cp)
+      .reporter(reporter)
+      .observationContext(businessRef, traceparent)
+      .execute()
+      .get(10, TimeUnit.MINUTES);
+  if (reporter != null) reporter.awaitDelivery(Duration.ofSeconds(15));
+} finally {
+  reporting.close();
+}
+```
+
+行为与限制：
+
+- 默认内容策略为 `ContentCapture.summaries()`：每任务可读文本，不含结构化输出。使用 `new ContentCapture(12000, Set.of("conclusion"))` 发布指定结构化字段，或 `ContentCapture.DISABLED` 仅报状态。`outputKeys == null`（`ContentCapture` 构造默认值）表示全部非敏感输出键。
+- 持久化 spool 默认位于 `~/.openan/execution-events`，可用 `OPENAN_EXECUTION_SPOOL` 迁移；`OPENAN_EXECUTION_INSTANCE` 增加稳定的按进程子目录（先系统属性，后环境变量）。一个目录只属于一个进程。相同 endpoint/source/spool 下重启后会重试待发送事件；HTTP 410 `EXECUTION_CLOSED` 与无法通过重试解决的冲突会被标记为拒绝。
+- 送达确认：`reporter.awaitDelivery(executionId, timeout)` 返回 `ACKNOWLEDGED`、`PENDING`、`REJECTED` 或 `UNAVAILABLE`；等待单次执行时从 `START` 事件获取 `executionId`。`close()` 停止写入与发送线程，并给排队事件有限的送达时间。
+- 中心凭据限定在 PSOP API 与 `/api/v1/execution-events`；上报批次收到 401 时可续期账号 Token 一次。上报是幂等批次；业务写请求不会重放。
+- `ExecutePsop.Builder.observationContext(businessRef, traceparent[, tracestate])` 将宿主业务引用与 W3C trace 上下文附加到上报事件；无效 trace 上下文会被省略而不是拒绝。
+- 无法启动、捕获或结束的上报器只记录日志，运行结果与宿主可见事件保持不变。上报源与 Token 独立签发时使用更低层的 `ExecutionReporter`；`SpringSpnDemo` 展示端到端流程。
+
+### 15.2 工作流与步骤可观测性
+
+宿主通过 `ExecutePsop.Builder.observability(...)`（或 `WorkflowExecutionFactory`）提供 OpenAN `Observability` 实例时，SDK 创建 `workflow` span 与每个步骤的 `step.<name>` span，记录 `workflow.duration`/`step.duration`（秒）、`workflow.count`/`step.count` 与生命周期日志，并传播步骤 trace 上下文。宿主启动并关闭一次 `ObservabilitySdk`；引擎只接收 `sdk.observe()`。
+
+Spring starter 在 `a2at.observability.enabled=true` 时可自动配置该路径：`a2at.observability.service-name` 默认为 `workflow-engine`，并注册 `ObservabilitySdk`、`Observability` 与 `builder()` 已携带观测能力的 `WorkflowExecutionFactory`。
+
+实现 `ControlPoint.workflowAutomated(success)` 与 `stepAutomated(stepName, success)` 上报观测到的终态自动化状态（`Optional<Boolean>`）。回调不决定执行成功与否。工作流级自动化状态上报到工作流 span、终态日志与工作流指标；步骤级自动化状态仅上报到步骤 span 与终态日志。这两个属性需要定义 `workflow.automated`/`workflow.step.automated` 的 Observability SDK 版本；当前发布的 `observability-sdk:0.0.1-rc.1` 未定义，其 SDK 会拒绝对应终态属性更新。
+
+## 16. 接口一览
 
 | 接口/类                                                | 用途                                                          |
 |--------------------------------------------------------|---------------------------------------------------------------|
@@ -737,6 +783,10 @@ contextId 与 executionId，供跨层定位。已识别的 A2A 错误使用 WARN
 | `AuthProvider`                                         | 自定义认证                                                    |
 | `EventCallback` / `EventType`                          | 事件回调                                                      |
 | `LoadPsop` / `RegistryClient`                          | 工作流加载 / AgentCard 获取                                   |
+| `LoadPsop.LoadedPsop`                                  | 工作流及中心签发的上报身份（`execution_reporting_source`）    |
+| `CenterExecutionReporting` / `ExecutionReporter`       | 中心上报会话与持久化 CloudEvents 上报器                       |
+| `ContentCapture`                                       | 上报任务文本与结构化输出的内容策略                            |
+| `WorkflowExecutionFactory` / `WorkflowObservability`   | 宿主注入的工作流与步骤观测信号                                |
 | `Workflow` / `WorkflowStep` / `Task` / `JumpCondition` | 工作流定义                                                    |
 | `ExecutionResult`                                      | 执行结果                                                      |
 | `SendMessageResult` / `TaskResult`                     | 消息/任务响应                                                 |

@@ -46,6 +46,7 @@ flowchart TB
         CALLER["External A2A requester<br/>Task request and final response"]:::external
         REG["Registry center<br/>AgentCard publication and discovery"]:::external
         ORCH["Orchestration center<br/>Workflow search and loading"]:::external
+        OBSEXT["Observability backend<br/>OTLP traces, metrics and logs"]:::external
     end
 
     subgraph HOST["Host agent"]
@@ -59,6 +60,8 @@ flowchart TB
             RUN["Workflow protocol scheduling<br/>ExecutePsop → WorkflowExecutor<br/>Task-T + Negotiation-T"]:::sdk
             CALLBACK["Host callbacks<br/>ControlPoint / EventCallback / onFinish"]:::sdk
             EXT["Independent protocol operations<br/>ExtensionSender<br/>Authorization-T / Notification-T"]:::sdk
+            REPORT["Execution reporting<br/>CenterExecutionReporting → ExecutionReporter<br/>durable spool · CloudEvents"]:::sdk
+            OBSV["Workflow observability<br/>WorkflowObservability<br/>spans · metrics · logs"]:::sdk
         end
 
         BIZ["Host business implementation<br/>Content, routing, aggregation, persistence and notification handling"]:::host
@@ -87,6 +90,11 @@ flowchart TB
     ADAPTER -->|"Independent business timing"| EXT
     RUN <-->|"Task-T; Negotiation-T when required"| AGENTS
     EXT <-->|"Authorization-T / Notification-T"| AGENTS
+    RUN -->|"run events (best effort)"| REPORT
+    REPORT -->|"POST /api/v1/execution-events"| ORCH
+    ADAPTER -->|"host Observability"| OBSV
+    RUN -->|"workflow and step signals"| OBSV
+    OBSV -->|"OTLP"| OBSEXT
     BIZ -->|"Final business result"| ENTRY
 ```
 
@@ -194,8 +202,8 @@ The client protocol adaptation layer (A2ATExtension, A2atMessages, DefaultWorkfl
 place inside the engine that references a2a-t-sdk. All four interaction types with dispatched agents —
 Task-T, Negotiation-T, Authorization-T, Notification-T — travel over a2a-java-sdk transports, with
 authorization and subscription on channels independent of the workflow. The orchestration and registry
-centers are only reached by the engine clients for workflow-definition search and AgentCard retrieval; the
-selection strategy itself belongs to the host. A call rejected before task creation with a non-2xx
+centers are reached only by the engine clients for workflow-definition search/load, execution-event reporting
+and AgentCard retrieval; the selection strategy itself belongs to the host. A call rejected before task creation with a non-2xx
 response and the standard A2A error envelope is detected by the transport layer and projected to a
 stable error code (`a2a.<reason>`); it enters no negotiation and is not retried automatically. A
 business failure after task creation is still reported as HTTP 200 with `TASK_STATE_FAILED`
@@ -240,7 +248,9 @@ event serialization, client-disconnect cancellation, and an
 
 The repository is a multi-module Maven build with `workflow-engine`, `spring-boot-starter`, and `samples`. The
 `spring-boot-starter` module targets the A2A **server side** (dispatched agents) and is independent of the
-client/workflow-side engine above; it is not part of the layer architecture.
+client/workflow-side engine above; it is not part of the layer architecture. It additionally carries the
+client/workflow-side observability auto-configuration (`a2at.observability`), which starts the host's
+`ObservabilitySdk` and exposes `WorkflowExecutionFactory`; the server and workflow halves register disjoint beans.
 
 In a Spring Boot web application, `A2AAutoConfiguration` registers the A2A SDK server components (task store, event
 bus, request/REST handlers, all `@ConditionalOnMissingBean`) as Spring beans when `@ConditionalOnWebApplication`,
@@ -249,6 +259,28 @@ bus, request/REST handlers, all `@ConditionalOnMissingBean`) as Spring beans whe
 aliases for gateways that reject colon paths. Configuration is carried by `A2AProperties` (prefix `a2at.server`).
 `WorkflowObservabilityAutoConfiguration` and `WorkflowObservabilityProperties` (prefix `a2at.observability`) provide
 observability-reporting auto-configuration. See the [API reference](API_REFERENCE.md) for the property table and bean list.
+
+### 3.5 Execution reporting and observability
+
+Execution reporting is a separate, fail-open path beside the scheduling kernel. `ExecutePsop` reaches a reporter through
+an `ObservationSink` seam and guards every call, so a reporting failure can lose only a report and never the result or
+the host-visible event stream. `CenterExecutionReporting` reuses the orchestration-center connection and creates one
+`ExecutionReporter` for the first PSOP whose published revision carries a reporting identity
+(`execution_reporting_source`). The reporter writes ordered CloudEvents to a durable per-host spool
+(`~/.openan/execution-events` by default), sends batches to `POST /api/v1/execution-events`, and removes them only after
+the center acknowledges them; unresolved conflicts and `EXECUTION_CLOSED` set a run aside as rejected instead of
+retrying forever. `ContentCapture` owns the disclosure policy: automatic reporting keeps readable summaries and no
+structured outputs, while an explicit whitelist or `ContentCapture.all()` opts into structured replay. A reporting
+batch retries once after a 401; business writes are never replayed.
+
+Workflow observability is host-owned too: the host starts and closes `ObservabilitySdk` and supplies `sdk.observe()`
+through `ExecutePsop.Builder.observability(...)` or `WorkflowExecutionFactory`. `WorkflowObservability` turns each run
+into `workflow` and `step.<name>` spans plus `workflow.duration`/`step.duration` (seconds), `workflow.count`/`step.count`
+and lifecycle logs, and propagates step trace context. Terminal automation state from
+`ControlPoint.workflowAutomated`/`stepAutomated` is sent as `workflow.automated`/`workflow.step.automated` only when the
+Observability SDK release defines those attributes; the currently published `0.0.1-rc.1` does not. The
+spring-boot-starter can auto-configure the SDK, the `Observability` bean and `WorkflowExecutionFactory` when
+`a2at.observability.enabled=true`.
 
 ---
 
@@ -396,7 +428,8 @@ sequenceDiagram
 workflow-engine uses A2A Java `1.2.0.Final` (REST/JSON-RPC/gRPC), a matching gRPC runtime,
 `net.openan.a2a-t.sdk:a2a-t-core:1.1.1`, `net.openan:observability-sdk:0.0.1-rc.1` (pulled in transitively for
 observability reporting by `ExecutePsop` and `WorkflowExecutionFactory`), Jackson and SLF4J, with Lombok at provided
-scope. Pure engine consumers do not transitively receive A2A-T
+scope. Execution reporting uses the JDK HTTP client, a durable local spool and the center's
+`POST /api/v1/execution-events` endpoint; it adds no third-party transport dependency. Pure engine consumers do not transitively receive A2A-T
 client/server, LLM, prompt or resources. Host agents explicitly depend on a2a-t-client; dispatched-agent services that
 validate received content additionally use a2a-t-server. The `spring-boot-starter` module additionally brings
 `a2a-java-sdk-server-common`, `a2a-java-sdk-transport-rest`, and `spring-boot-starter-web`/`spring-boot-autoconfigure`.
@@ -413,4 +446,6 @@ Pre-creation protocol errors are projected from the standard A2A error envelope 
 business failures are reported through the task's terminal state.
 Independent authorization/notification never gate the workflow; transport runtimes own separate instances and share the
 same callback contract. Protocol logs
-observe actual boundaries with mandatory redaction; see [Integration guide](INTEGRATION_GUIDE.md).
+observe actual boundaries with mandatory redaction. Execution reporting is best effort and can never change a run's
+result or host-visible events; observability consumes a host-owned `Observability` instance and never starts or closes
+the host's SDK. See [Integration guide](INTEGRATION_GUIDE.md).
