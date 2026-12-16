@@ -4,7 +4,7 @@
 
 | Version | Supported          |
 |---------|--------------------|
-| Latest released 1.0.x | Report vulnerabilities against the latest release; fixes are evaluated on main |
+| 1.0.x (from v1.0.0) | Report vulnerabilities against the latest release; fixes are evaluated on main |
 | Older releases | Upgrade; no separate backport guarantee is documented |
 
 ## Reporting a Vulnerability

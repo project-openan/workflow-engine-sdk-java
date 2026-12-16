@@ -858,7 +858,8 @@ Behavior and limits:
 When the host supplies an OpenAN `Observability` instance through `ExecutePsop.Builder.observability(...)` (or
 `WorkflowExecutionFactory`), the SDK creates a `workflow` span and one `step.<name>` span per step, records
 `workflow.duration` / `step.duration` (in seconds), `workflow.count` / `step.count` and lifecycle logs, and propagates
-step trace context. The host starts and closes `ObservabilitySdk` once; the engine only receives `sdk.observe()`.
+step trace context. The host starts and closes `ObservabilitySdk` once and passes `sdk.observe()` into the
+engine; alternatively, the starter auto-configuration below owns the SDK bean.
 
 The Spring starter can auto-configure this path when `a2at.observability.enabled=true`: `a2at.observability.service-name`
 defaults to `workflow-engine`, and the starter registers `ObservabilitySdk`, `Observability` and a
@@ -885,7 +886,7 @@ currently published `observability-sdk:0.0.1-rc.1` does not, so its SDK rejects 
 | `LoadPsop` / `RegistryClient`                          | Workflow loading / AgentCard fetching                                              |
 | `LoadPsop.LoadedPsop`                                  | Workflow plus the center-issued reporting identity (`execution_reporting_source`)   |
 | `CenterExecutionReporting` / `ExecutionReporter`       | Center reporting session and the durable CloudEvents reporter                      |
-| `ContentCapture`                                       | Opt-in policy for reported task text and structured outputs                        |
+| `ContentCapture`                                       | Content-capture policy for reported task text and structured outputs (default: readable summaries, no structured outputs) |
 | `WorkflowExecutionFactory` / `WorkflowObservability`   | Host-injected workflow and step observability signals                              |
 | `Workflow` / `WorkflowStep` / `Task` / `JumpCondition` | Workflow definition                                                                |
 | `ExecutionResult`                                      | Execution result                                                                   |

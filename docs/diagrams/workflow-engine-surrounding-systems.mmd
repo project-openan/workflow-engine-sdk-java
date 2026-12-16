@@ -18,7 +18,7 @@ flowchart TB
         direction LR
         CALLER["External A2A requester<br/>Task request and final response"]:::external
         REG["Registry center<br/>AgentCard publication and discovery"]:::external
-        ORCH["Orchestration center<br/>Workflow search and loading"]:::external
+        ORCH["Orchestration center<br/>Workflow search/loading and execution-event ingestion"]:::external
         OBSEXT["Observability backend<br/>OTLP traces, metrics and logs"]:::external
     end
 

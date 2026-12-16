@@ -45,7 +45,7 @@ flowchart TB
         direction LR
         CALLER["External A2A requester<br/>Task request and final response"]:::external
         REG["Registry center<br/>AgentCard publication and discovery"]:::external
-        ORCH["Orchestration center<br/>Workflow search and loading"]:::external
+        ORCH["Orchestration center<br/>Workflow search/loading and execution-event ingestion"]:::external
         OBSEXT["Observability backend<br/>OTLP traces, metrics and logs"]:::external
     end
 
@@ -210,6 +210,10 @@ business failure after task creation is still reported as HTTP 200 with `TASK_ST
 carrying the failure evidence. Once a task is dispatched, a result that completes after the
 callback budget expires or the run is cancelled is ignored and never sent to the remote agent.
 
+Execution reporting (`ExecutionReporter`, `CenterExecutionReporting`) and workflow observability (`WorkflowObservability`)
+are outside this scheduling/protocol view; see [§3.5](#35-execution-reporting-and-observability) and the surrounding-systems
+diagram above.
+
 ### 3.1 Layer 0 - Communication
 
 A2ATransport uses A2A SDK REST, JSON-RPC and gRPC bindings for authentication, delivery and complete response assembly.
@@ -273,8 +277,9 @@ retrying forever. `ContentCapture` owns the disclosure policy: automatic reporti
 structured outputs, while an explicit whitelist or `ContentCapture.all()` opts into structured replay. A reporting
 batch retries once after a 401; business writes are never replayed.
 
-Workflow observability is host-owned too: the host starts and closes `ObservabilitySdk` and supplies `sdk.observe()`
-through `ExecutePsop.Builder.observability(...)` or `WorkflowExecutionFactory`. `WorkflowObservability` turns each run
+Workflow observability is host-owned too: the host starts and closes `ObservabilitySdk` (or enables the starter
+auto-configuration below) and supplies `sdk.observe()` through `ExecutePsop.Builder.observability(...)` or
+`WorkflowExecutionFactory`. `WorkflowObservability` turns each run
 into `workflow` and `step.<name>` spans plus `workflow.duration`/`step.duration` (seconds), `workflow.count`/`step.count`
 and lifecycle logs, and propagates step trace context. Terminal automation state from
 `ControlPoint.workflowAutomated`/`stepAutomated` is sent as `workflow.automated`/`workflow.step.automated` only when the
@@ -447,5 +452,6 @@ business failures are reported through the task's terminal state.
 Independent authorization/notification never gate the workflow; transport runtimes own separate instances and share the
 same callback contract. Protocol logs
 observe actual boundaries with mandatory redaction. Execution reporting is best effort and can never change a run's
-result or host-visible events; observability consumes a host-owned `Observability` instance and never starts or closes
-the host's SDK. See [Integration guide](INTEGRATION_GUIDE.md).
+result or host-visible events; observability consumes a host-owned `Observability` instance, and the engine core
+never starts or closes the host's SDK. When `a2at.observability.enabled=true`, the Spring starter owns the
+`ObservabilitySdk` bean. See [Integration guide](INTEGRATION_GUIDE.md).

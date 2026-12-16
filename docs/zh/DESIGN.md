@@ -41,7 +41,7 @@ flowchart TB
         direction LR
         CALLER["外部 A2A 请求方<br/>任务请求与最终响应"]:::external
         REG["注册中心<br/>AgentCard 发布与发现"]:::external
-        ORCH["编排中心<br/>工作流检索与加载"]:::external
+        ORCH["编排中心<br/>工作流检索与加载、执行事件接收"]:::external
         OBSEXT["观测后端<br/>OTLP traces、metrics 与 logs"]:::external
     end
 
@@ -193,6 +193,8 @@ A2A 错误信封拒绝的调用，由传输层识别并投影为稳定错误码�
 任务创建后的业务失败仍以 HTTP 200 和 `TASK_STATE_FAILED` 携带失败证据上报。任务下发后，若回调超时
 或工作流已被取消，迟到完成的结果会被忽略，不再发送到远端。
 
+执行上报（`ExecutionReporter`、`CenterExecutionReporting`）与工作流观测（`WorkflowObservability`）位于这一调度/协议视图之外，见 [§3.5](#35-执行上报与可观测性) 与上方周边系统图。
+
 ### 3.1 Layer 0 - 通信层
 
 A2ATransport 使用 A2A SDK 的 REST、JSON-RPC、gRPC 绑定，负责认证头、实际传输和完整响应组装。 WorkflowEngineClient 接收
@@ -244,7 +246,7 @@ CloudEvents 写入按宿主隔离的持久化 spool（默认 `~/.openan/executio
 而不是永久重试。`ContentCapture` 负责披露策略：自动上报保留可读摘要且不含结构化输出，显式白名单或
 `ContentCapture.all()` 才启用结构化回放。上报批次在 401 后重试一次；业务写请求不会重放。
 
-工作流观测同样由宿主持有：宿主启动并关闭 `ObservabilitySdk`，通过 `ExecutePsop.Builder.observability(...)` 或
+工作流观测同样由宿主持有：宿主启动并关闭 `ObservabilitySdk`（或启用下文的 starter 自动装配），通过 `ExecutePsop.Builder.observability(...)` 或
 `WorkflowExecutionFactory` 注入 `sdk.observe()`。`WorkflowObservability` 为每次运行创建 `workflow` 与
 `step.<name>` span，记录 `workflow.duration`/`step.duration`（秒）、`workflow.count`/`step.count` 与生命周期日志，
 并传播步骤 trace 上下文。`ControlPoint.workflowAutomated`/`stepAutomated` 的终态自动化状态仅在 Observability SDK
@@ -392,4 +394,4 @@ RegistryClient/LoadPsop 辅助接口或自己的实现。 模板和 slot schema 
 最终内容与协议调度分离，宿主不自行维护 A2A 信封。 本地多输出和远端完整证据统一进入下游窗口，不丢失 metadata、不拍平数组。
 协商回复内容归业务，任务关联／去重／有界等待归引擎；本地 Stop 与协议 Abort 分离。 任务创建前的协议错误按标准
 A2A 错误信封投影为稳定错误码，任务创建后的业务失败随任务终态上报。 独立授权和通知不成为工作流前提；各传输运行时实例独立，共享同一回调契约。 协议日志在实际边界采集并强制脱敏，详情见 [集成指南](INTEGRATION_GUIDE.md)。
-执行上报为尽力而为，不会改变运行结果或宿主可见事件；观测消费宿主持有的 `Observability` 实例，不会启动或关闭宿主的 SDK。
+执行上报为尽力而为，不会改变运行结果或宿主可见事件；观测消费宿主持有的 `Observability` 实例，引擎核心不会启动或关闭宿主的 SDK；启用 `a2at.observability.enabled=true` 时由 Spring starter 管理 `ObservabilitySdk` Bean。

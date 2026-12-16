@@ -11,7 +11,7 @@
 | `dev.openan.workflow.engine.observability` | Workflow and step observability signals    |
 | `dev.openan.workflow.engine.registry` | PSOP loading, AgentCard registry and center execution reporting |
 | `dev.openan.workflow.engine.runner`   | Workflow execution entry point, reporting and observability helpers |
-| `dev.openan.workflow.engine.spring`   | Spring Boot server auto-configuration (starter) |
+| `dev.openan.workflow.engine.spring`   | Spring Boot server auto-configuration and workflow observability (starter) |
 | `dev.openan.workflow.engine.util`     | Diagnostic log redaction (SensitiveDataRedactor) |
 
 ---
@@ -659,11 +659,16 @@ void finishWorkflow(boolean success, Throwable error, Boolean automated)
 
 Creates the workflow span and each step span through the host-provided `Observability` API, records
 `workflow.duration` / `step.duration` (in seconds), `workflow.count` / `step.count` metrics and lifecycle logs, and
-closes the spans. `ExecutePsop.Builder.observability(...)` creates it for a run; the Spring starter provides
-`Observability` and `WorkflowExecutionFactory` beans. The span names passed to the SDK are `workflow` and
+closes the spans. `ExecutePsop.Builder.observability(...)` supplies the `Observability` API; `WorkflowExecutor`
+creates a `WorkflowObservability` for the run. The Spring starter provides `Observability` and
+`WorkflowExecutionFactory` beans. The span names passed to the SDK are `workflow` and
 `step.<name>`; exported OTel names and accepted attributes are defined by the host's Observability SDK. Terminal
 automation attributes (`workflow.automated`, `workflow.step.automated`) are sent only when the pinned Observability SDK
 defines them; the published `0.0.1-rc.1` does not.
+
+### Workflow automation telemetry
+
+Implement `ControlPoint.workflowAutomated(success)` and `stepAutomated(stepName, success)` to provide the observed terminal automation state. Return `Optional.of(true)` only when the application knows execution proceeded without human intervention, `Optional.of(false)` when intervention occurred, or `Optional.empty()` when the state is unknown. The callbacks run at completion and should be thread-safe. They do not determine execution success. Workflow automation is emitted on the workflow span, terminal log and workflow metrics; step automation is emitted only on the step span and terminal log. These attributes require an observability SDK release that defines them; the currently published `observability-sdk:0.0.1-rc.1` does not define `workflow.automated` or `workflow.step.automated`, so its SDK rejects those terminal attribute updates.
 
 ---
 
@@ -1048,7 +1053,3 @@ public class MyAgentExecutor implements AgentExecutor {
 ```
 
 All other beans (AgentCard, RequestHandler, RestHandler, A2AController, etc.) are auto-configured.
-
-### Workflow automation telemetry
-
-Implement `ControlPoint.workflowAutomated(success)` and `stepAutomated(stepName, success)` to provide the observed terminal automation state. Return `Optional.of(true)` only when the application knows execution proceeded without human intervention, `Optional.of(false)` when intervention occurred, or `Optional.empty()` when the state is unknown. The callbacks run at completion and should be thread-safe. They do not determine execution success. Workflow automation is emitted on the workflow span, terminal log and workflow metrics; step automation is emitted only on the step span and terminal log. These attributes require an observability SDK release that defines them; the currently published `observability-sdk:0.0.1-rc.1` does not define `workflow.automated` or `workflow.step.automated`, so its SDK rejects those terminal attribute updates.

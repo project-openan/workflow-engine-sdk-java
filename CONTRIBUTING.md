@@ -30,7 +30,7 @@ workflow-engine-sdk-java/
 |       |-- registry/     LoadPsop, RegistryClient, CenterExecutionReporting, auth/TLS
 |       |-- util/         Shared redaction and utility support
 |       +-- runner/       ExecutePsop, ExecutionReporter, ContentCapture, WorkflowExecutionFactory
-|-- spring-boot-starter/  Spring Boot auto-configuration for server side
+|-- spring-boot-starter/  Spring Boot auto-configuration for the server side and workflow observability
 |-- samples/              Demo applications
 |-- docs/                 Documentation
 |-- pom.xml               Parent POM (reactor)

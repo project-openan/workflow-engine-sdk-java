@@ -764,7 +764,7 @@ try {
 
 ### 15.2 工作流与步骤可观测性
 
-宿主通过 `ExecutePsop.Builder.observability(...)`（或 `WorkflowExecutionFactory`）提供 OpenAN `Observability` 实例时，SDK 创建 `workflow` span 与每个步骤的 `step.<name>` span，记录 `workflow.duration`/`step.duration`（秒）、`workflow.count`/`step.count` 与生命周期日志，并传播步骤 trace 上下文。宿主启动并关闭一次 `ObservabilitySdk`；引擎只接收 `sdk.observe()`。
+宿主通过 `ExecutePsop.Builder.observability(...)`（或 `WorkflowExecutionFactory`）提供 OpenAN `Observability` 实例时，SDK 创建 `workflow` span 与每个步骤的 `step.<name>` span，记录 `workflow.duration`/`step.duration`（秒）、`workflow.count`/`step.count` 与生命周期日志，并传播步骤 trace 上下文。宿主启动并关闭一次 `ObservabilitySdk` 并把 `sdk.observe()` 注入引擎；也可以启用下文的 starter 自动装配，由 starter 管理该 SDK Bean。
 
 Spring starter 在 `a2at.observability.enabled=true` 时可自动配置该路径：`a2at.observability.service-name` 默认为 `workflow-engine`，并注册 `ObservabilitySdk`、`Observability` 与 `builder()` 已携带观测能力的 `WorkflowExecutionFactory`。
 
@@ -785,7 +785,7 @@ Spring starter 在 `a2at.observability.enabled=true` 时可自动配置该路径
 | `LoadPsop` / `RegistryClient`                          | 工作流加载 / AgentCard 获取                                   |
 | `LoadPsop.LoadedPsop`                                  | 工作流及中心签发的上报身份（`execution_reporting_source`）    |
 | `CenterExecutionReporting` / `ExecutionReporter`       | 中心上报会话与持久化 CloudEvents 上报器                       |
-| `ContentCapture`                                       | 上报任务文本与结构化输出的内容策略                            |
+| `ContentCapture`                                       | 上报任务文本与结构化输出的内容策略（默认仅可读摘要、不含结构化输出） |
 | `WorkflowExecutionFactory` / `WorkflowObservability`   | 宿主注入的工作流与步骤观测信号                                |
 | `Workflow` / `WorkflowStep` / `Task` / `JumpCondition` | 工作流定义                                                    |
 | `ExecutionResult`                                      | 执行结果                                                      |

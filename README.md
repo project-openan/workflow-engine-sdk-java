@@ -26,7 +26,8 @@ return final message content and own any A2A-T generation, schema, validation or
 - **HTTPS/TLS**: Configurable trust store, self-signed cert support for development
 - **Execution reporting**: optional CloudEvents reporting of each run to the orchestration center
   (`ExecutionReporter` / `CenterExecutionReporting`), backed by a durable per-host spool with bounded
-  replay, opt-in content capture (`ContentCapture`) and best-effort delivery
+  replay, configurable content capture (`ContentCapture`; readable summaries by default, structured outputs
+  only with a whitelist or `ContentCapture.all()`) and best-effort delivery
 - **Workflow observability**: host-injected OpenAN `Observability` for workflow and step spans, metrics
   and lifecycle logs, including workflow name/session, step trace context and terminal automation-state
   hooks (the automation attributes require an Observability SDK release that defines them)
@@ -190,7 +191,7 @@ Repository policies and history: [Changelog](CHANGELOG.md) · [Contributing](CON
 | Module                | Description                                                   |
 |-----------------------|---------------------------------------------------------------|
 | `workflow-engine`     | Core SDK: workflow execution, A2A transport, extensions, auth |
-| `spring-boot-starter` | Spring Boot auto-configuration for A2A server side            |
+| `spring-boot-starter` | Spring Boot auto-configuration for the A2A server side and optional workflow observability |
 | `samples`             | Demo applications (embedded + Spring Boot variants)           |
 
 ## License

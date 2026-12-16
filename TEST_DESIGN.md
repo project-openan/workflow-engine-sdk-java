@@ -131,3 +131,16 @@ live-only 的 `A2ATProtocolCases` 只在具备授权环境的验收中运行，�
 - [ ] 未新增真实凭据、内网地址、个人环境路径或对外网的测试依赖。
 - [ ] 文档中的命令与示例保持可执行；变更对外 API/配置时同步更新对应文档。
 - [ ] 不可达防御分支通过代码注释或经评审的 JaCoCo 排除说明处理，不随意扩大排除范围。
+
+## 10. 已知缺陷与守卫用例
+
+下表记录测试已经捕获、但实现侧尚未关闭的已知问题。相关守卫用例在缺陷修复前断言当前行为，修复后应改为断言正确行为。
+
+| 编号 | 位置 | 现象 | 当前状态与后续动作 |
+|---|---|---|---|
+| DEFECT-ENG-1 | `DefaultA2AJavaClientRuntime.getTask/listTasks/cancelTask` | 只包装 `A2AClientException`；SDK 抛出的原生 `RuntimeException`（例如 `ListTasksParams` 的 tenant 为 null 时）会直接传给宿主 | 待维护者决策：统一包装，或在宿主接口上明确透传语义；当前用例只覆盖 `A2AClientException` 路径 |
+| DEFECT-ENG-2 | `AgentCardJacksonModule$SecuritySchemeDeserializer` oauth2 分支 | `new OAuth2SecurityScheme(null, …)` 传入 `flows=null` 被 SDK 拒绝，`oauth2SecurityScheme` 反序列化当前必然失败 | 由 `AgentCardJacksonModuleDeserializationTest` 的 TC-ENG-109 守卫；修复后改为断言成功解析并校验字段 |
+
+Mockito 只保留给 sealed SDK `Client` 等手写 fake 无法到达的错误路径；使用 Mockito 的用例仍须对入参与返回结果做强断言。
+
+2026-11-23 至 2026-11-26 的覆盖率批次流水账与逐行不可达分支清单不再在本文件维护，历史内容见 git 历史中的旧版 `TEST_DESIGN.md`。
