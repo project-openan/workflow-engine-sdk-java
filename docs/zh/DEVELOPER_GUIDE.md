@@ -1,6 +1,6 @@
 # 开发者指南
 
-> **发布边界**：Maven Central 最新发布为 `0.1.2`（标签 v0.1.2，c926446）。本文按当前源码说明；中心独立 HTTP 认证/TLS、PSOP 账号登录及通知结果状态无关处理均已随 `0.1.2` 发布。源码 revision=0.1.0-SNAPSHOT 是开发坐标，不是更新的正式版本。
+> **发布边界**：`1.0.0` 是本次提交准备的发布版本（标签 `v1.0.0`）；推送该标签后由发布流程发布到 Maven Central，Maven Central 目前已发布 `0.1.2` 及更早版本。本文按当前源码说明：中心独立 HTTP 认证/TLS、PSOP 账号登录、通知结果状态无关处理、执行上报与工作流观测均已包含在 `1.0.0` 中。源码 revision=1.0.0-SNAPSHOT 是开发坐标，不是更新的正式版本。
 
 本指南面向贡献者和希望理解内部架构、扩展 SDK 或提交补丁的高级用户。
 
@@ -12,11 +12,11 @@
 <dependency>
     <groupId>net.openan.workflow.sdk</groupId>
     <artifactId>workflow-engine</artifactId>
-    <version>0.1.2</version>
+    <version>1.0.0</version>
 </dependency>
 ```
 
-`0.1.2` 已发布到 Maven Central；当前仓库构建版本为 `0.1.0-SNAPSHOT`。
+推送 `v1.0.0` 标签后由发布流程将 `1.0.0` 发布到 Maven Central；当前仓库构建版本为 `1.0.0-SNAPSHOT`。
 
 引擎会传递性引入 A2A 协议 SDK（`a2a-java-sdk-client`，含 REST、JSON-RPC、gRPC 传输） 和最小 A2A-T 核心（`a2a-t-core`）。生成 A2A-T 内容的宿主智能体显式依赖 a2a-t-client，校验接收内容的被调度智能体服务另引入 a2a-t-server。
 

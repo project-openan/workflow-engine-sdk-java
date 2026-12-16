@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [1.0.0] — 2026-12-16
+
+Compared with 0.1.2:
+
 - The demo tests no longer depend on the ports checked into the agent cards and the credentials file. Both rewrote
   those files by replacing the fixed default port as text, so a developer who moved the demo ports made the rewrite
   silently do nothing: one test stopped rejecting a non-local endpoint, and the end-to-end demo left its login URLs
@@ -20,8 +24,8 @@
   port no longer leaves a log line pointing at a URL the demo never calls.
 - Every task that starts is reported as ended exactly once, with success, failure or cancellation. A task
   cancelled while it was working, as `ANY_SUCCESS` does to the tasks that did not win, used to report no end at
-  all, which left a consumer with a task that never finished. `task_response` now carries a `status` of `success`,
-  `failed` or `cancelled` next to its `success` flag, `task_status_changed` reports the new `TaskStatus.CANCELLED`,
+  all, which left a consumer with a task that never finished. `TASK_RESPONSE` now carries a `status` of `success`,
+  `failed` or `cancelled` next to its `success` flag, `TASK_STATUS_CHANGED` reports the new `TaskStatus.CANCELLED`,
   and a cancelled task takes no place in the run's history because it produced no result. Execution reporting
   maps it to the outcome `cancelled` instead of passing it off as a failure.
 - A loaded PSOP keeps the host it declares: `Workflow.getWorkflowHost()` and `Workflow.declaredHost()`. The declaration
@@ -47,7 +51,8 @@
   overloads are unchanged.
 - The Spring Workbench reuses its orchestration center connection for execution reporting and automatically captures
   redacted request and result summaries for node replay. Hosts using the lower-level `ExecutionReporter` can select
-  their own capture policy with `ContentCapture`.
+  their own capture policy with `ContentCapture`; `ExecutePsop.Builder.observationContext(...)` supplies the
+  business reference and optional W3C traceparent/tracestate carried by the reported events.
 - Automatic reporting keeps the readable answer and never guesses at structured outputs: it uses
   `ContentCapture.summaries()`, because the center's contract requires the application to name every output key it is
   willing to share. A host that wants structured replay opts in with
@@ -68,13 +73,19 @@
   and how an oversized event is trimmed. Write
   `ContentCapture.all()` instead of `ExecutionReporter.ContentCapture.all()`. It has the same shape as the Python SDK's
   `ContentCapture`, so the two SDKs read the same way.
-- Keep the SPN workbench's notification subscription active across recovery results;
-  business observers no longer trigger automatic result-based cancellation.
-- Keep Notification-T subscriptions open independently of task/result terminal states; maintain
-  stream activity tracking and explicit cancellation/resource ownership.
-- Add independent registry HTTP authentication/TLS policy and orchestration account login for PSOP
-  loading. These APIs are current-source capabilities, not part of the published 0.1.1 artifact.
-- Refresh bilingual examples, release boundaries and constructor/transport ownership guidance.
+- Workflow and step observability now runs through a host-supplied OpenAN `Observability` API: spans named
+  `workflow` and `step.<name>`, `workflow.duration`/`step.duration` (reported in seconds),
+  `workflow.count`/`step.count` metrics and lifecycle logs, with workflow name/session attributes and propagated
+  step trace context. `ExecutePsop.Builder.observability(...)` and `WorkflowExecutionFactory` inject the API, and
+  `ControlPoint.workflowAutomated`/`stepAutomated` report the terminal automation state. Those two attributes
+  need an Observability SDK release that defines them; the currently published `0.0.1-rc.1` does not.
+- Spring server fixes: task-list query parameters are bound explicitly and the reactor compiles with
+  `-parameters`, so `GET /tasks` works on Spring Framework 6.1; the agent executor pool is matched by bean name
+  `agentExecutorPool`, so a host `ExecutorService` bean no longer suppresses it or causes ambiguous injection.
+- Registry lookups reject an ambiguous AgentCard match instead of selecting the first result; dispatch logs keep
+  execution and task correlation without logging task descriptions.
+- Keep A2A signature fields mapped from the wire name `protected` (also accepting `protectedHeader`), and keep
+  readable artifact/response parts in captured summaries when no Task-T payload is present.
 
 ## [0.1.2] — 2026-10-14
 
@@ -86,6 +97,12 @@ Released from tag `v0.1.2` (`c926446`). Compared with 0.1.1:
 - Echo requested supported extensions via the `A2A-Extensions` response header on success
   responses, so extension-aware clients can verify server participation.
 - Keep workbench notification subscriptions state-independent from workflow task sessions.
+- Keep Notification-T subscriptions open independently of task/result terminal states; maintain stream activity
+  tracking and explicit cancellation/resource ownership.
+- Add independent registry HTTP authentication/TLS policy and orchestration account login for PSOP loading.
+- Keep the SPN workbench's notification subscription active across recovery results; business observers no longer
+  trigger automatic result-based cancellation.
+- Refresh bilingual examples, release boundaries and constructor/transport ownership guidance.
 
 ## [0.1.1] — 2026-09-23
 
@@ -93,7 +110,7 @@ Released from tag `v0.1.1` (`952cde2`). Compared with 0.1.0:
 
 - Harden workflow joins, cancellation, failure propagation and sensitive-data logging.
 - Keep active notification streams alive beyond the ordinary request deadline and release
-  streaming resources reliably. Later state-independent terminal-result handling is under Unreleased.
+  streaming resources reliably. State-independent terminal-result handling shipped in 0.1.2.
 - Correct build-analysis exclusions and remove development-only vendor references from main.
 
 ## [0.1.0] — 2026-09-18
@@ -233,4 +250,4 @@ Released from tag `v0.1.1` (`952cde2`). Compared with 0.1.0:
 - Keep documentation host-neutral; sample class and AgentCard identifiers remain unchanged.
 
 Published Maven artifacts use the version selected by the release tag. The default source-build
-`revision=0.1.0-SNAPSHOT` is not a Maven Central release version.
+`revision=1.0.0-SNAPSHOT` is not a Maven Central release version.

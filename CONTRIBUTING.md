@@ -26,9 +26,11 @@ workflow-engine-sdk-java/
 |       |-- control/      User-facing: ControlPoint, EventCallback, EventType
 |       |-- core/         WorkflowExecutor (public), ContextBuilder (package-private)
 |       |-- model/        Data models
-|       |-- registry/     LoadPsop, RegistryClient
-|       |-- util/        Shared redaction and utility support
-|       +-- runner/       ExecutePsop (entry point)
+|       |-- observability/ Workflow and step observability signals
+|       |-- registry/     LoadPsop, RegistryClient, CenterExecutionReporting, auth/TLS
+|       |-- util/         Shared redaction and utility support
+|       +-- runner/       ExecutePsop, ExecutionReporter, ContentCapture, WorkflowExecutionFactory
+|-- spring-boot-starter/  Spring Boot auto-configuration for the server side and workflow observability
 |-- samples/              Demo applications
 |-- docs/                 Documentation
 |-- pom.xml               Parent POM (reactor)

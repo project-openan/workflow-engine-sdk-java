@@ -1,6 +1,6 @@
 # A2A-T Workflow Execution Engine - Integration Guide
 
-> **Release boundary**: Maven Central currently publishes `0.1.2` (tag v0.1.2, c926446). This guide follows current source. Independent center HTTP authentication/TLS, PSOP account login and task-state-independent Notification-T handling are all published with `0.1.2`. Source revision=0.1.0-SNAPSHOT is a development coordinate, not a newer release.
+> **Release boundary**: `1.0.0` is the release prepared from this commit (tag `v1.0.0`); the release workflow publishes it to Maven Central when that tag is pushed, and Maven Central has published `0.1.2` and earlier. This guide follows current source: independent center HTTP authentication/TLS, PSOP account login, task-state-independent Notification-T handling, execution reporting and workflow observability are all included in `1.0.0`. Source revision=1.0.0-SNAPSHOT is a development coordinate, not a newer release.
 
 ## 1. Overview
 
@@ -12,12 +12,12 @@ callbacks own A2A-T generation, semantic validation, schemas and any LLM calls.
 
 ### Observability boundary
 
-When the host supplies an OpenAN `Observability` instance, this SDK records only workflow and
-step signals (names like `a2at.workflow`/`a2at.step.<name>`, as exported by the external
-ObservabilitySdk), the workflow/step metrics, and their lifecycle
-logs. A2A and A2A-T protocol signals remain the responsibility of the respective SDKs, so one
-protocol operation is not exported twice. The host starts and closes `ObservabilitySdk` once for
-the application, then injects `sdk.observe()` into every participating SDK.
+When the host supplies an OpenAN `Observability` instance, this SDK records workflow and step signals
+(spans named `workflow` and `step.<name>` passed to the SDK; exported OTel names follow the
+ObservabilitySdk definitions), the `workflow.duration`/`step.duration` and `workflow.count`/
+`step.count` metrics, and their lifecycle logs. A2A and A2A-T protocol signals remain the responsibility
+of the respective SDKs, so one protocol operation is not exported twice. The host starts and closes
+`ObservabilitySdk` once for the application, then injects `sdk.observe()` into every participating SDK.
 
 ## 2. Prerequisites
 
@@ -33,11 +33,11 @@ the application, then injects `sdk.observe()` into every participating SDK.
 <dependency>
     <groupId>net.openan.workflow.sdk</groupId>
     <artifactId>workflow-engine</artifactId>
-    <version>0.1.2</version>
+    <version>1.0.0</version>
 </dependency>
 ```
 
-Version `0.1.2` is published to Maven Central. The repository currently builds `0.1.0-SNAPSHOT`.
+The release workflow publishes `1.0.0` to Maven Central when the `v1.0.0` tag is pushed. The repository currently builds `1.0.0-SNAPSHOT`.
 
 ## 4. Quick Start
 
@@ -278,7 +278,7 @@ configuration without modifying system properties. Never log plaintext or the ke
 
 **Encrypt a password**
 
-Build the jar with `mvn -pl workflow-engine -am "-Drevision=0.1.0" package`; commands below run from the repository root.
+Build the jar with `mvn -pl workflow-engine -am "-Drevision=1.0.0" package`; commands below run from the repository root.
 `set` is Windows cmd syntax (PowerShell: `$env:A2AT_CRED_KEY='...'`). This CLI needs only the SDK jar and JDK.
 Use disposable example values here: command-line passwords/keys can appear in shell history and process listings.
 For production, obtain secrets securely in the host and use the Java encryption API.
@@ -286,10 +286,10 @@ For production, obtain secrets securely in the host and use the Java encryption 
 ```bash
 # Option 1: set env var first
 set A2AT_CRED_KEY=4f8a2b1c3d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b
-java -cp workflow-engine/target/workflow-engine-0.1.0.jar dev.openan.workflow.engine.client.CredentialCrypto "Admin@123"
+java -cp workflow-engine/target/workflow-engine-1.0.0.jar dev.openan.workflow.engine.client.CredentialCrypto "Admin@123"
 
 # Option 2: pass key as second argument
-java -cp workflow-engine/target/workflow-engine-0.1.0.jar dev.openan.workflow.engine.client.CredentialCrypto "Admin@123" 4f8a2b1c3d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b
+java -cp workflow-engine/target/workflow-engine-1.0.0.jar dev.openan.workflow.engine.client.CredentialCrypto "Admin@123" 4f8a2b1c3d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b
 ```
 
 Output:
@@ -307,7 +307,7 @@ value uniformly, so the field name is arbitrary.
 1. Generate a new key: `openssl rand -hex 32`
 2. Update the host secret store / explicit `credentialEncryptionKey`, or its OS/JVM `A2AT_CRED_KEY`
 3. Re-encrypt all passwords:
-   `java -cp workflow-engine/target/workflow-engine-0.1.0.jar dev.openan.workflow.engine.client.CredentialCrypto "plaintext" new-key`
+   `java -cp workflow-engine/target/workflow-engine-1.0.0.jar dev.openan.workflow.engine.client.CredentialCrypto "plaintext" new-key`
 4. Update the `enc:...` results in the credentials JSON file
 
 > The `.env` file should not be committed to version control. Add it to `.gitignore`.
@@ -512,6 +512,8 @@ client/runtime for a client-managed task subscription.
 `WorkflowEngineClientConfig.notificationAckTimeoutSeconds` controls the initial subscription ACK wait and defaults to
 300 seconds. The Spring sample exposes it as `a2a.notification-ack-timeout-seconds` and
 `A2A_NOTIFICATION_ACK_TIMEOUT_SECONDS`. It does not control SSE idle time after acknowledgement.
+`WorkflowEngineClientConfig.sendTimeoutSeconds` (default 600) bounds a task interaction/callback and
+a route callback, the SSE wait, and that post-acknowledgement Notification-T idle window.
 
 ## 8. HTTPS Configuration
 
@@ -581,7 +583,7 @@ EventCallback callback = new EventCallback() {
         switch (eventType) {
             case EventType.STEP_START -> System.out.println("Step started: " + data.get("step"));
             case EventType.TASK_STATUS_CHANGED -> System.out.println(
-                    data.get("agent") + " state: " + data.get("state"));
+                    data.get("agent") + " status: " + data.get("status"));
             case EventType.NEGOTIATION_REQUEST -> System.out.println(
                     "Negotiation from " + data.get("agent"));
             case EventType.COMPLETE -> System.out.println("Workflow complete");
@@ -595,8 +597,9 @@ ExecutePsop.builder()
 ```
 
 Common event types: `START`, `STEP_START`, `TASK_REQUEST`,
-`TASK_RESPONSE`, `TASK_STATUS_CHANGED`, `STEP_COMPLETE`,
-`NEGOTIATION_REQUEST`, `NEGOTIATION_RESOLVED`, `NEGOTIATION_FAILED`,
+`TASK_RESPONSE`, `TASK_STATUS_CHANGED`, `AGENT_REQUEST`, `AGENT_RESPONSE`,
+`AGENT_STATUS_UPDATE`, `AGENT_ARTIFACT_UPDATE`, `AGENT_MESSAGE_EVENT`,
+`STEP_COMPLETE`, `NEGOTIATION_REQUEST`, `NEGOTIATION_RESOLVED`, `NEGOTIATION_FAILED`,
 `ROUTE_DECISION`, `WORKFLOW_COMPLETE`, `COMPLETE`, `ERROR`, `CLOSE`.
 
 ## 11. Load Workflows from Orchestration Center
@@ -653,16 +656,16 @@ only when the service deliberately allows anonymous access or uses mTLS identity
 
 SpringSpnDemo uses `ORCH_USERNAME` and `ORCH_PASSWORD` (the login-page account),
 `ORCH_VERIFY_SERVER` (default true), and optional `ORCH_CA_CERTS_PATH`, independently
-of `A2A_SSL_VERIFY` and agent/Order credentials. Supply the password through an external
+of `A2A_SSL_VERIFY` and dispatched-agent credentials. Supply the password through an external
 secret, never in committed YAML or command-line arguments. The shared account provider
 logs in lazily at `POST /api/v1/auth/token`, sends `{username, password}` as JSON, and
 caches `access_token` according to `expires_in`. Expiry is handled by logging in again;
 this first-party endpoint is not an OAuth2 password grant or refresh-token server.
 
-Only PSOP load/search may retry once after 401 with refreshed account credentials.
-403, 429, service errors, TLS/network failures and rejected logins are not retried.
-Credentials are scoped to the configured center's PSOP API, never query strings/cookies
-or another origin. Login and PSOP calls must use the same center TLS policy; skipping
+PSOP load/search and execution-reporting batches may retry once after 401 with refreshed account
+credentials. 403, 429, service errors, TLS/network failures and rejected logins are not retried.
+Credentials are scoped to the configured center's PSOP API and `/api/v1/execution-events`, never
+query strings/cookies or another origin. Login and PSOP calls must use the same center TLS policy; skipping
 server verification does not skip account authentication. HTTP is supported for isolated
 development, but exposes the login password; prefer verified HTTPS in deployments.
 Share one `OrchestrationAccountAuth` instance across executions to reuse its thread-safe
@@ -796,7 +799,79 @@ Sample TASK_RESPONSE logs bridge contextId and executionId. Recognized A2A error
 while unexpected exceptions retain ERROR stack traces. Known credentials and Bearer/Basic values are redacted.
 Logging configuration, pretty display and observer callbacks do not determine task outcomes.
 
-## 15. Interface Reference
+## 15. Execution reporting and observability
+
+### 15.1 Report runs to the orchestration center
+
+The SDK can report each run to the orchestration center as ordered CloudEvents under `POST /api/v1/execution-events`.
+Reporting is best effort: a failure to start, capture or deliver never changes the execution result, the event stream
+or the host callbacks.
+
+Use `LoadPsop.loadForExecution(...)` to read a PSOP together with the reporting identity issued by the center
+(`execution_reporting_source`). Build one `CenterExecutionReporting` session per host process from the center address,
+the same center authentication (`HttpAuthProvider`, for example `OrchestrationAccountAuth`) and the same `TlsPolicy`; it
+derives the events endpoint and reuses that connection for every run. `forPsop` returns the reporter for the first PSOP
+that carries a revision and a valid reporting identity, or `null` when reporting is not authorized (the reason is
+logged once) or the identity changes during the session.
+
+```java
+LoadPsop.LoadedPsop loaded = LoadPsop.loadForExecution(centerUrl, psopId, centerAuth, centerTls);
+CenterExecutionReporting reporting = new CenterExecutionReporting(centerUrl, centerAuth, centerTls);
+try {
+  ExecutionReporter reporter = reporting.forPsop(loaded);  // null when reporting is not authorized
+  ExecutePsop.builder()
+      .psop(loaded.workflow())
+      .agentCards(cards)
+      .controlPoint(cp)
+      .reporter(reporter)
+      .observationContext(businessRef, traceparent)
+      .execute()
+      .get(10, TimeUnit.MINUTES);
+  if (reporter != null) reporter.awaitDelivery(Duration.ofSeconds(15));
+} finally {
+  reporting.close();
+}
+```
+
+Behavior and limits:
+
+- The default content policy is `ContentCapture.summaries()`: readable text per task and no structured outputs. Use
+  `new ContentCapture(12000, Set.of("conclusion"))` to publish named structured keys, or `ContentCapture.DISABLED` for
+  status only. `outputKeys == null` (the `ContentCapture` constructor default) means every non-sensitive output key.
+- The durable spool defaults to `~/.openan/execution-events` and is relocated by `OPENAN_EXECUTION_SPOOL`;
+  `OPENAN_EXECUTION_INSTANCE` adds a stable per-process subdirectory (system property first, then environment variable).
+  One directory belongs to one process. Pending events are retried after a restart with the same endpoint/source/spool;
+  HTTP 410 `EXECUTION_CLOSED` and conflicts that no retry can resolve are set aside as rejected.
+- Delivery confirmation: `reporter.awaitDelivery(executionId, timeout)` returns `ACKNOWLEDGED`, `PENDING`, `REJECTED`
+  or `UNAVAILABLE`; capture `executionId` from the `START` event when one execution is awaited. `close()` stops the
+  writer and sender threads and gives queued events a bounded delivery window.
+- The center credential is scoped to the PSOP API and `/api/v1/execution-events`; a 401 on a reporting batch may renew
+  the account token once. Reports are idempotent batches; business writes are never replayed.
+- `ExecutePsop.Builder.observationContext(businessRef, traceparent[, tracestate])` attaches the host's business
+  reference and W3C trace context to reported events. Invalid trace context is omitted rather than rejected.
+- A reporter that cannot start, capture or finish is logged and the run's result and host-visible events remain
+  unchanged. `ExecutionReporter` is the lower-level entry point when the reporting source and token are issued
+  independently of the center account; `SpringSpnDemo` shows the end-to-end flow.
+
+### 15.2 Workflow and step observability
+
+When the host supplies an OpenAN `Observability` instance through `ExecutePsop.Builder.observability(...)` (or
+`WorkflowExecutionFactory`), the SDK creates a `workflow` span and one `step.<name>` span per step, records
+`workflow.duration` / `step.duration` (in seconds), `workflow.count` / `step.count` and lifecycle logs, and propagates
+step trace context. The host starts and closes `ObservabilitySdk` once and passes `sdk.observe()` into the
+engine; alternatively, the starter auto-configuration below owns the SDK bean.
+
+The Spring starter can auto-configure this path when `a2at.observability.enabled=true`: `a2at.observability.service-name`
+defaults to `workflow-engine`, and the starter registers `ObservabilitySdk`, `Observability` and a
+`WorkflowExecutionFactory` whose `builder()` already carries observability.
+
+Implement `ControlPoint.workflowAutomated(success)` and `stepAutomated(stepName, success)` to report the observed
+terminal automation state (`Optional<Boolean>`). The callbacks do not decide execution success. Workflow automation is
+emitted on the workflow span, terminal log and workflow metrics; step automation only on the step span and terminal log.
+These two attributes need an Observability SDK release that defines `workflow.automated`/`workflow.step.automated`; the
+currently published `observability-sdk:0.0.1-rc.1` does not, so its SDK rejects those terminal attribute updates.
+
+## 16. Interface Reference
 
 | Interface/Class                                        | Purpose                                                                            |
 |--------------------------------------------------------|------------------------------------------------------------------------------------|
@@ -809,6 +884,10 @@ Logging configuration, pretty display and observer callbacks do not determine ta
 | `AuthProvider`                                         | Custom authentication                                                              |
 | `EventCallback` / `EventType`                          | Event callback                                                                     |
 | `LoadPsop` / `RegistryClient`                          | Workflow loading / AgentCard fetching                                              |
+| `LoadPsop.LoadedPsop`                                  | Workflow plus the center-issued reporting identity (`execution_reporting_source`)   |
+| `CenterExecutionReporting` / `ExecutionReporter`       | Center reporting session and the durable CloudEvents reporter                      |
+| `ContentCapture`                                       | Content-capture policy for reported task text and structured outputs (default: readable summaries, no structured outputs) |
+| `WorkflowExecutionFactory` / `WorkflowObservability`   | Host-injected workflow and step observability signals                              |
 | `Workflow` / `WorkflowStep` / `Task` / `JumpCondition` | Workflow definition                                                                |
 | `ExecutionResult`                                      | Execution result                                                                   |
 | `SendMessageResult` / `TaskResult`                     | Message/task response                                                              |

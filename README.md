@@ -1,6 +1,6 @@
 # A2A-T Workflow Execution Engine (Java)
 
-> **Release boundary**: Maven Central currently publishes `0.1.2` (tag v0.1.2, c926446). This guide follows current source. Independent center HTTP authentication/TLS, PSOP account login and task-state-independent Notification-T handling are all published with `0.1.2`. Source revision=0.1.0-SNAPSHOT is a development coordinate, not a newer release.
+> **Release boundary**: `1.0.0` is the release prepared from this commit (tag `v1.0.0`); the release workflow publishes it to Maven Central when that tag is pushed, and Maven Central has published `0.1.2` and earlier. This guide follows current source: independent center HTTP authentication/TLS, PSOP account login, task-state-independent Notification-T handling, execution reporting and workflow observability are all included in `1.0.0`. Source revision=1.0.0-SNAPSHOT is a development coordinate, not a newer release.
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![Java](https://img.shields.io/badge/Java-17+-orange.svg)](https://adoptium.net/)
@@ -24,6 +24,13 @@ return final message content and own any A2A-T generation, schema, validation or
 - **Multi-Protocol Transport**: REST, JSON-RPC, and gRPC auto-selected from AgentCard
 - **Authentication**: Bearer token login with TTL cache, AES-256-GCM encrypted credentials, custom `AuthProvider`
 - **HTTPS/TLS**: Configurable trust store, self-signed cert support for development
+- **Execution reporting**: optional CloudEvents reporting of each run to the orchestration center
+  (`ExecutionReporter` / `CenterExecutionReporting`), backed by a durable per-host spool with bounded
+  replay, configurable content capture (`ContentCapture`; readable summaries by default, structured outputs
+  only with a whitelist or `ContentCapture.all()`) and best-effort delivery
+- **Workflow observability**: host-injected OpenAN `Observability` for workflow and step spans, metrics
+  and lifecycle logs, including workflow name/session, step trace context and terminal automation-state
+  hooks (the automation attributes require an Observability SDK release that defines them)
 - **Protocol Logging**: actual HTTP/JSON-RPC boundaries and gRPC metadata/protobuf views;
   bodies default on at DEBUG with mandatory secret-field redaction
 
@@ -41,7 +48,8 @@ explicit cancellation, host shutdown, stream exit/error, or the configured idle 
 
 ### 1. Add Maven dependency
 
-The current engine release is `0.1.2` on [Maven Central](https://repo.maven.apache.org/maven2/net/openan/workflow/sdk/).
+This commit prepares `1.0.0`, which the release workflow publishes to
+[Maven Central](https://repo.maven.apache.org/maven2/net/openan/workflow/sdk/) when the `v1.0.0` tag is pushed.
 
 A2A-T SDK `1.1.1` is published to Maven Central. Maven resolves it automatically; no SDK source checkout or local SDK
 build is required. The engine depends only on
@@ -54,7 +62,7 @@ upgrade guidance.
 <dependency>
     <groupId>net.openan.workflow.sdk</groupId>
     <artifactId>workflow-engine</artifactId>
-    <version>0.1.2</version>
+    <version>1.0.0</version>
 </dependency>
 ```
 
@@ -64,7 +72,7 @@ For Spring Boot server-side integration:
 <dependency>
     <groupId>net.openan.workflow.sdk</groupId>
     <artifactId>spring-boot-starter</artifactId>
-    <version>0.1.2</version>
+    <version>1.0.0</version>
 </dependency>
 ```
 
@@ -128,13 +136,16 @@ graph TD
     control["control<br/>User decision interfaces"]
     core["core<br/>DAG traversal, context assembly"]
     model["model<br/>Data models"]
+    o11y["observability<br/>Workflow and step signals"]
     registry["registry<br/>LoadPsop, RegistryClient"]
     runner["runner<br/>ExecutePsop entry point"]
+    util["util<br/>Sensitive data redaction"]
 
     root --> client
     root --> control
     root --> core
     root --> model
+    root --> o11y
     root --> registry
     root --> runner
     root --> util
@@ -146,9 +157,10 @@ graph TD
 | `control`  | `ControlPoint`, `DefaultControlPoint`, `EventCallback`, `EventType`, `NegotiationStrategy`                                                                                                               | User-facing decision interfaces                             |
 | `core`     | `WorkflowExecutor`, `ContextBuilder`                                                                                                                                                                     | DAG traversal, context assembly                             |
 | `model`    | `Workflow`, `WorkflowStep`, `Task`, `TaskRequest`, `MessageContent`, `TaskResult`, `NegotiationRequest`, `NegotiationReply`, `ExecutionResult`                                                           | Data models                                                 |
-| `registry` | `LoadPsop`, `RegistryClient`                                                                                                                                                                             | PSOP loading and AgentCard registry                         |
+| `observability` | `WorkflowObservability` | Workflow and step spans, metrics and lifecycle logs forwarded to a host-provided `Observability` API |
+| `registry` | `LoadPsop`, `RegistryClient`, `CenterExecutionReporting`, `OrchestrationAccountAuth`, `HttpAuthProvider`, `TlsPolicy` | PSOP loading, AgentCard registry and orchestration-center reporting |
 | `util` | `SensitiveDataRedactor` | Shared sensitive-data redaction |
-| `runner`   | `ExecutePsop`                                                                                                                                                                                            | Entry point for workflow execution                          |
+| `runner`   | `ExecutePsop`, `ExecutionReporter`, `ContentCapture`, `WorkflowExecutionFactory` | Workflow execution entry point and execution reporting |
 
 > **Note:** `LlmHelper` lives in the **samples** module (`dev.openan.workflow.engine.examples`), not in the `client`
 > package. The workflow engine itself does not call an LLM directly.
@@ -171,12 +183,15 @@ graph TD
 - [架构设计](docs/zh/DESIGN.md) - 架构、模块结构、设计决策
 - [开发者指南](docs/zh/DEVELOPER_GUIDE.md) - 内部架构、贡献、调试
 
+Repository policies and history: [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) ·
+[Security](SECURITY.md) · [Maintainers](MAINTAINERS.md).
+
 ## Modules
 
 | Module                | Description                                                   |
 |-----------------------|---------------------------------------------------------------|
 | `workflow-engine`     | Core SDK: workflow execution, A2A transport, extensions, auth |
-| `spring-boot-starter` | Spring Boot auto-configuration for A2A server side            |
+| `spring-boot-starter` | Spring Boot auto-configuration for the A2A server side and optional workflow observability |
 | `samples`             | Demo applications (embedded + Spring Boot variants)           |
 
 ## License

@@ -18,7 +18,8 @@ flowchart TB
         direction LR
         CALLER["External A2A requester<br/>Task request and final response"]:::external
         REG["Registry center<br/>AgentCard publication and discovery"]:::external
-        ORCH["Orchestration center<br/>Workflow search and loading"]:::external
+        ORCH["Orchestration center<br/>Workflow search/loading and execution-event ingestion"]:::external
+        OBSEXT["Observability backend<br/>OTLP traces, metrics and logs"]:::external
     end
 
     subgraph HOST["Host agent"]
@@ -32,6 +33,8 @@ flowchart TB
             RUN["Workflow protocol scheduling<br/>ExecutePsop → WorkflowExecutor<br/>Task-T + Negotiation-T"]:::sdk
             CALLBACK["Host callbacks<br/>ControlPoint / EventCallback / onFinish"]:::sdk
             EXT["Independent protocol operations<br/>ExtensionSender<br/>Authorization-T / Notification-T"]:::sdk
+            REPORT["Execution reporting<br/>CenterExecutionReporting → ExecutionReporter<br/>durable spool · CloudEvents"]:::sdk
+            OBSV["Workflow observability<br/>WorkflowObservability<br/>spans · metrics · logs"]:::sdk
         end
 
         BIZ["Host business implementation<br/>Content, routing, aggregation, persistence and notification handling"]:::host
@@ -60,4 +63,9 @@ flowchart TB
     ADAPTER -->|"Independent business timing"| EXT
     RUN <-->|"Task-T; Negotiation-T when required"| AGENTS
     EXT <-->|"Authorization-T / Notification-T"| AGENTS
+    RUN -->|"run events (best effort)"| REPORT
+    REPORT -->|"POST /api/v1/execution-events"| ORCH
+    ADAPTER -->|"host Observability"| OBSV
+    RUN -->|"workflow and step signals"| OBSV
+    OBSV -->|"OTLP"| OBSEXT
     BIZ -->|"Final business result"| ENTRY

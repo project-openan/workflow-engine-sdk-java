@@ -2,7 +2,7 @@ name: Release to Maven Central
 
 # Publishes workflow-engine and spring-boot-starter to Maven Central.
 # Trigger: push a version tag whose commit is on the protected main branch:
-#   git tag v0.1.0 && git push origin v0.1.0
+#   git tag v1.0.0 && git push origin v1.0.0
 # Tags on other branches are rejected. workflow_dispatch runs everything except the
 # tag-gated steps, providing a real dry run without requiring secrets.
 #

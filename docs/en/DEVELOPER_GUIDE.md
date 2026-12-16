@@ -1,6 +1,6 @@
 # Developer Guide
 
-> **Release boundary**: Maven Central currently publishes `0.1.2` (tag v0.1.2, c926446). This guide follows current source. Independent center HTTP authentication/TLS, PSOP account login and task-state-independent Notification-T handling are all published with `0.1.2`. Source revision=0.1.0-SNAPSHOT is a development coordinate, not a newer release.
+> **Release boundary**: `1.0.0` is the release prepared from this commit (tag `v1.0.0`); the release workflow publishes it to Maven Central when that tag is pushed, and Maven Central has published `0.1.2` and earlier. This guide follows current source: independent center HTTP authentication/TLS, PSOP account login, task-state-independent Notification-T handling, execution reporting and workflow observability are all included in `1.0.0`. Source revision=1.0.0-SNAPSHOT is a development coordinate, not a newer release.
 
 This guide is for contributors and advanced users who want to understand the internal architecture, extend the SDK, or
 contribute patches.
@@ -13,11 +13,11 @@ Add to your `pom.xml`:
 <dependency>
     <groupId>net.openan.workflow.sdk</groupId>
     <artifactId>workflow-engine</artifactId>
-    <version>0.1.2</version>
+    <version>1.0.0</version>
 </dependency>
 ```
 
-Version `0.1.2` is published to Maven Central. The repository currently builds `0.1.0-SNAPSHOT`.
+The release workflow publishes `1.0.0` to Maven Central when the `v1.0.0` tag is pushed. The repository currently builds `1.0.0-SNAPSHOT`.
 
 The engine pulls in the A2A protocol SDK (`a2a-java-sdk-client` with REST, JSON-RPC and gRPC transports) and the minimal
 a2a-t-core only. Host agents generating A2A-T content explicitly add

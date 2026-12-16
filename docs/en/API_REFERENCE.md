@@ -9,9 +9,9 @@
 | `dev.openan.workflow.engine.core`     | DAG traversal engine and context assembly       |
 | `dev.openan.workflow.engine.model`    | Data models (Workflow, Task, results)           |
 | `dev.openan.workflow.engine.observability` | Workflow and step observability signals    |
-| `dev.openan.workflow.engine.registry` | PSOP loading and AgentCard registry             |
-| `dev.openan.workflow.engine.runner`   | Entry point for workflow execution              |
-| `dev.openan.workflow.engine.spring`   | Spring Boot server auto-configuration (starter) |
+| `dev.openan.workflow.engine.registry` | PSOP loading, AgentCard registry and center execution reporting |
+| `dev.openan.workflow.engine.runner`   | Workflow execution entry point, reporting and observability helpers |
+| `dev.openan.workflow.engine.spring`   | Spring Boot server auto-configuration and workflow observability (starter) |
 | `dev.openan.workflow.engine.util`     | Diagnostic log redaction (SensitiveDataRedactor) |
 
 ---
@@ -57,6 +57,66 @@ ExecutionResult result = ExecutePsop.builder()
 ```
 
 **Returns:** `CompletableFuture<ExecutionResult>`
+
+### ExecutionReporter
+
+Optional CloudEvents reporter for one reporting source. It owns a durable spool directory, a writer thread and an
+HTTP sender thread. Reporting is best-effort: a failure to start, capture or deliver never changes the workflow result
+or the events the host sees. Use `CenterExecutionReporting` when the host already reaches the center with its own
+account; construct `ExecutionReporter` directly only when the reporting source and credential are issued separately.
+
+```java
+ExecutionReporter(URI endpoint, String token, String source, Path spool)
+ExecutionReporter(URI endpoint, String token, String source, Path spool, ContentCapture capture)
+ExecutionReporter(URI endpoint, String token, String source, Path spool, ContentCapture capture, HttpClient http)
+ExecutionReporter(URI endpoint, HttpAuthProvider auth, String source, Path spool, ContentCapture capture, HttpClient http)
+
+boolean awaitDelivery(Duration timeout)
+DeliveryStatus awaitDelivery(String executionId, Duration timeout)
+void close()
+```
+
+- `endpoint` is the center address (batches are posted to `/api/v1/execution-events`). HTTPS is required outside
+  `localhost`/`127.0.0.1`/`[::1]`; the HTTP client must not follow redirects. A spool directory belongs to one host
+  process.
+- The `token` overloads wrap a static Bearer; the `HttpAuthProvider` overload asks for headers per batch and lets the
+  provider renew once after a 401.
+- `awaitDelivery(timeout)` waits for all queued observations to be acknowledged and removed from the spool.
+  `awaitDelivery(executionId, timeout)` waits for one execution's terminal acknowledgement and returns a
+  `DeliveryStatus`: `ACKNOWLEDGED`, `PENDING` (not confirmed within the timeout; events stay spooled for replay),
+  `REJECTED` (the center refused the execution permanently) or `UNAVAILABLE` (the start/end event could not be queued).
+- `close()` stops the background threads and gives queued events a bounded delivery window. Events persist under the
+  same endpoint/source/spool and are retried after a restart.
+- Attach the reporter to a run with `ExecutePsop.Builder.reporter(...)`.
+- `OPENAN_EXECUTION_SPOOL` and `OPENAN_EXECUTION_INSTANCE` are resolved by `CenterExecutionReporting`; a directly
+  constructed reporter uses the explicit `spool` argument.
+
+### ContentCapture
+
+`record ContentCapture(int summaryChars, Set<String> outputKeys)` selects what task content a reporter may send.
+
+| Member | Description |
+|--------|-------------|
+| `ContentCapture.DISABLED` | Status only: `new ContentCapture(0, Set.of())` |
+| `summaries()` / `summaries(int)` | Readable text per task and no structured outputs; the no-argument form uses the 12000-character budget |
+| `all()` / `all(int)` | All non-sensitive output keys plus readable text; the no-argument form uses the 12000-character budget |
+| `enabled()` | Whether any task text is kept (`summaryChars > 0`) |
+| `outputKeys()` | `null` reports every output key, an empty set reports none, otherwise it is a whitelist |
+| `SUMMARY_FIELD_LIMIT` | 2000 characters, the center's top-level `summary` limit |
+
+`summaryChars` is clamped to 0..12000. Credential-shaped key names are refused even when whitelisted. Because `null`
+output keys report every non-sensitive structured output, a host that must limit disclosure passes an explicit
+whitelist or uses `ContentCapture.DISABLED`. Automatic `CenterExecutionReporting` uses `ContentCapture.summaries()`.
+
+### WorkflowExecutionFactory
+
+```java
+new WorkflowExecutionFactory(Observability observability)
+ExecutePsop.Builder builder()
+```
+
+Returns `ExecutePsop` builders that already carry the host-owned `Observability` API, so every run created by the
+factory reports workflow and step signals. The Spring starter auto-configures one when `a2at.observability.enabled=true`.
 
 ---
 
@@ -159,13 +219,13 @@ Builder-based configuration for the workflow engine client.
 | `clientKeyPath`                 | `String`       | null    | Path to a PKCS#8 PEM/DER mTLS private key                                                                                                               |
 | `clientKeyPassword`             | `String`       | null    | Password for an encrypted PKCS#8 private key                                                                                                            |
 | `crlPath`                       | `String`       | null    | X.509 CRL for HTTP/JSON-RPC; the default gRPC runtime rejects this unsupported combination                                                              |
-| `sendTimeoutSeconds`            | `long`         | `600`   | SSE stream timeout (10 min default)                                                                                                                     |
+| `sendTimeoutSeconds`            | `long`         | `600`   | Task/route callback budget, SSE wait and Notification-T idle window in seconds (10 min default); `notificationAckTimeoutSeconds` bounds only the initial ACK wait |
 | `notificationAckTimeoutSeconds` | `long`         | `300`   | Wait for the first Notification-T ACK/event (five minutes by default)                                                                                   |
 | `taskPollIntervalMillis`        | `long`         | `20000` | Fallback task polling interval when an SSE stream ends before a terminal state (e.g. a gateway closes the channel mid-stream); 20 seconds by default. While SSE is alive (heartbeats still arriving), polling does not start |
 | `sendExecutorCoreSize`          | `int`          | `4`     | Send executor core threads                                                                                                                              |
 | `sendExecutorMaxSize`           | `int`          | `16`    | Send executor maximum threads                                                                                                                           |
 | `sendExecutorQueueCapacity`     | `int`          | `256`   | Bounded send executor queue capacity                                                                                                                    |
-| `preferredProtocol` | `String` | null | Preferred declared AgentCard protocol; use supported transport identifiers, not a vendor name. |
+| `preferredProtocol` | `String` | null | Preferred declared AgentCard protocol; accepted case-insensitive values are `HTTP+JSON`, `JSONRPC` and `GRPC` (not a vendor name). |
 | `authProvider`                  | `AuthProvider` | null    | Custom auth provider                                                                                                                                    |
 | `credentialsConfigPath`         | `String`       | null    | Path to credentials JSON; explicit missing or malformed files fail startup                                                                              |
 | `credentialEncryptionKey`       | `String`       | null    | Host-supplied decryption key; never loaded from LLM .env                                                                                                |
@@ -390,7 +450,7 @@ Override to receive real-time execution events. Event types are defined in `Even
 | `STEP_COMPLETE`          | A workflow step completed                                                                                |
 | `TASK_REQUEST`           | A task was dispatched to an agent                                                                        |
 | `TASK_RESPONSE`          | A task response was received                                                                             |
-| `TASK_STATUS_CHANGED`    | A task's status changed (pending → running → success/failed)                                             |
+| `TASK_STATUS_CHANGED`    | A started task reached a terminal state once: `success`, `failed` or `cancelled`; `PENDING`/`RUNNING` are not emitted as events |
 | `AGENT_REQUEST`          | A message was sent to an agent                                                                           |
 | `AGENT_RESPONSE`         | A response was received from an agent                                                                    |
 | `AGENT_STATUS_UPDATE`    | Agent SSE status update (SUBMITTED, WORKING, etc.)                                                       |
@@ -407,7 +467,7 @@ Override to receive real-time execution events. Event types are defined in `Even
 | `START`                  | Workflow execution started                                                                               |
 | `COMPLETE`               | Workflow execution completed successfully                                                                |
 | `ERROR`                  | Workflow execution failed                                                                                |
-| `CLOSE`                  | Engine client closed                                                                                     |
+| `CLOSE`                  | Runner cleanup finished (emitted by `ExecutePsop` before it returns or closes its client)                |
 
 ---
 
@@ -443,7 +503,8 @@ static LoadedPsop loadForExecution(String baseUrl, String psopId,
 
 GET `/api/v1/orchestrate/psop/{psop_id}`. Returns the `LoadedPsop(workflow, reportingSource)` record: the workflow
 definition plus the reporting identity (`execution_reporting_source`) provided by the center in the same authenticated
-response.
+response. `reportingSource` is `null` when the center does not authorize reporting for that PSOP and account. Pass the
+record to `CenterExecutionReporting.forPsop(...)` when the run should be reported.
 
 #### search
 
@@ -470,9 +531,10 @@ LoadPsop convenience overloads default to `sslVerify=true`, using JVM trust and 
 Explicit `false` skips certificate-chain and hostname verification on that orchestration HTTPS connection only,
 allowing development without a local CA file. The server still needs a TLS certificate; this does not bypass
 mTLS, modify JVM-wide defaults, or change other clients' TLS policies. Production must verify trust and matching SANs.
-This is distinct from the engine's southbound HTTP/JSON-RPC verification policy. Connection and read timeouts both
-default to 30 seconds. Supply
-`new LoadPsop.Timeouts(connectTimeout, readTimeout)` to set positive per-call values.
+This is distinct from the engine's southbound HTTP/JSON-RPC verification policy. `load` defaults to 30-second connect
+and read timeouts; `search` defaults to 30-second connect and 120-second read timeouts because the center ranks its
+catalog with a language model. Supply `new LoadPsop.Timeouts(connectTimeout, readTimeout)` to set positive per-call
+values.
 
 ### OrchestrationAccountAuth
 
@@ -488,12 +550,13 @@ login, not an OAuth2 refresh grant. Login responses must have a non-empty access
 Bearer token_type and positive integral expires_in. Login responses are size-bounded;
 rejected/malformed responses never expose their body or parser cause.
 
-LoadPsop read/search calls can invoke HttpAuthProvider.onUnauthorized(uri, rejectedHeaders)
-once after 401. The account implementation invalidates only the rejected cached session;
-the default hook returns false for external Bearer/custom providers. No 403/service-error
-retry, business-write replay or anonymous/local-workflow fallback. Scope is restricted to
-this center's PSOP API; redirects are not followed. Pass the same TLS policy to account
-login and LoadPsop; HTTP exposes the password, so prefer verified HTTPS.
+LoadPsop read/search calls and execution-reporting batches can invoke
+HttpAuthProvider.onUnauthorized(uri, rejectedHeaders) once after 401. The account implementation
+invalidates only the rejected cached session; the default hook returns false for external
+Bearer/custom providers. No 403/service-error retry, business-write replay or anonymous/local-workflow
+fallback. Account credentials are restricted to this center's PSOP API and
+`/api/v1/execution-events`; redirects are not followed. Pass the same TLS policy to account login,
+LoadPsop and reporting; HTTP exposes the password, so prefer verified HTTPS.
 
 ### RegistryClient
 
@@ -533,6 +596,30 @@ Map<String, Object> registerAgentCard(Map<String, Object> agentCard)
 - `fetchAgentCard`: GET a specific card by name (and optionally organization)
 - `registerAgentCard`: POST a card to the registry
 
+### CenterExecutionReporting
+
+```java
+new CenterExecutionReporting(String baseUrl, HttpAuthProvider auth, TlsPolicy tls)
+new CenterExecutionReporting(String baseUrl, HttpAuthProvider auth, TlsPolicy tls, Path spool)
+new CenterExecutionReporting(String baseUrl, HttpAuthProvider auth, TlsPolicy tls, Path spool, ContentCapture capture)
+
+ExecutionReporter forPsop(LoadPsop.LoadedPsop psop)
+ExecutionReporter activeReporter()
+boolean isEnabled()
+void close()
+```
+
+One reporting session per host process, shared by every workflow run. It derives `/api/v1/execution-events` from
+`baseUrl`, reuses the center authentication and TLS policy, and creates one `ExecutionReporter` for the first PSOP
+that carries a valid reporting identity. `forPsop` returns `null` when the PSOP has no revision or reporting identity,
+the session is closed, or the identity differs from the bound one; a failure to start reporting is logged and never
+fails the run. `isEnabled()` tells whether an identity was bound; `close()` closes the reporter.
+
+The default spool is `~/.openan/execution-events`, overridden by `OPENAN_EXECUTION_SPOOL`, with an optional
+`OPENAN_EXECUTION_INSTANCE` subdirectory (system property first, then environment variable). One directory belongs to
+one host process. The default capture policy is `ContentCapture.summaries()`. A reporting batch retries once after a
+401 when the auth provider's `onUnauthorized` returns true.
+
 ---
 
 ## dev.openan.workflow.engine.core
@@ -552,6 +639,36 @@ WorkflowExecutor executor = new WorkflowExecutor(
         eventCallback, runtimeIntent, lang);
 ExecutionResult result = executor.run().join();
 ```
+
+---
+
+## dev.openan.workflow.engine.observability
+
+### WorkflowObservability
+
+```java
+new WorkflowObservability(Observability observe, Workflow workflow, String executionId)
+StepObservation startStep(WorkflowStep step, int index)
+void finishStep(StepObservation step, boolean success, Throwable error)
+void finishStep(StepObservation step, boolean success, Throwable error, Boolean automated)
+<T> T withStepContext(StepObservation step, Supplier<T> action)
+void withStepContext(StepObservation step, Runnable action)
+void finishWorkflow(boolean success, Throwable error)
+void finishWorkflow(boolean success, Throwable error, Boolean automated)
+```
+
+Creates the workflow span and each step span through the host-provided `Observability` API, records
+`workflow.duration` / `step.duration` (in seconds), `workflow.count` / `step.count` metrics and lifecycle logs, and
+closes the spans. `ExecutePsop.Builder.observability(...)` supplies the `Observability` API; `WorkflowExecutor`
+creates a `WorkflowObservability` for the run. The Spring starter provides `Observability` and
+`WorkflowExecutionFactory` beans. The span names passed to the SDK are `workflow` and
+`step.<name>`; exported OTel names and accepted attributes are defined by the host's Observability SDK. Terminal
+automation attributes (`workflow.automated`, `workflow.step.automated`) are sent only when the pinned Observability SDK
+defines them; the published `0.0.1-rc.1` does not.
+
+### Workflow automation telemetry
+
+Implement `ControlPoint.workflowAutomated(success)` and `stepAutomated(stepName, success)` to provide the observed terminal automation state. Return `Optional.of(true)` only when the application knows execution proceeded without human intervention, `Optional.of(false)` when intervention occurred, or `Optional.empty()` when the state is unknown. The callbacks run at completion and should be thread-safe. They do not determine execution success. Workflow automation is emitted on the workflow span, terminal log and workflow metrics; step automation is emitted only on the step span and terminal log. These attributes require an observability SDK release that defines them; the currently published `observability-sdk:0.0.1-rc.1` does not define `workflow.automated` or `workflow.step.automated`, so its SDK rejects those terminal attribute updates.
 
 ---
 
@@ -594,7 +711,8 @@ host is returned.
 
 ### TaskStatus
 
-Task lifecycle status, used in `TASK_STATUS_CHANGED` events for cross-SDK consistency with the Python SDK.
+Task lifecycle enum, aligned with the Python SDK. `TASK_STATUS_CHANGED` events report only terminal values
+(`SUCCESS`, `FAILED`, `CANCELLED`); `PENDING` and `RUNNING` are model values and are not emitted as events.
 
 | Value      | String        | Description                   |
 |------------|---------------|-------------------------------|
@@ -618,7 +736,7 @@ Task lifecycle status, used in `TASK_STATUS_CHANGED` events for cross-SDK consis
 
 | Field       | Type     | Description                                        |
 |-------------|----------|----------------------------------------------------|
-| `step`      | `String` | Next step name (`"end"` for terminal)              |
+| `step`      | `String` | Next step name, or a terminal route: `"end"`, `"retry"` or `"endNode"` |
 | `condition` | `String` | Condition expression (`"success"`, `"fail"`, etc.) |
 
 ### TaskRequest / BusinessInput
@@ -785,6 +903,11 @@ The `spring-boot-starter` module provides Spring Boot auto-configuration for the
 client/workflow side). In a Spring Boot web application, set `a2at.server.enabled=true` to register the A2A SDK server
 components as Spring beans.
 
+The same module also carries the client/workflow-side observability auto-configuration described under
+[WorkflowObservabilityAutoConfiguration](#workflowobservabilityautoconfiguration): set
+`a2at.observability.enabled=true` to have the starter start one `ObservabilitySdk`, expose `Observability` and provide
+a `WorkflowExecutionFactory`. The two halves are independent, and neither registers the other's beans.
+
 ### A2AProperties
 
 Configuration properties prefixed with `a2at.server`:
@@ -836,6 +959,25 @@ Auto-configures the following beans (all `@ConditionalOnMissingBean`, so you can
 | `restHandler`       | `RestHandler`                 | REST protocol handler                                     |
 | `a2aController`     | `A2AController`               | Spring MVC controller for message and task endpoints     |
 | `a2aSlashActionAliasController` | `A2ASlashActionAliasController` | Optional public controller for slash-style action aliases |
+
+### WorkflowObservabilityAutoConfiguration
+
+Enabled when `a2at.observability.enabled=true` and `ObservabilitySdk` is on the classpath. All beans are
+`@ConditionalOnMissingBean`, so the host can override them:
+
+| Property | Default | Description |
+|----------|---------|-------------|
+| `a2at.observability.enabled` | `false` | Enable automatic workflow and step observability |
+| `a2at.observability.service-name` | `workflow-engine` | Service name passed to `ObservabilitySdk.start(...)` |
+
+| Bean | Type | Purpose |
+|------|------|---------|
+| `observabilitySdk` | `ObservabilitySdk` | Started once for the application and closed on shutdown |
+| `observability` | `Observability` | `sdk.observe()`, injected into the engine |
+| `workflowExecutionFactory` | `WorkflowExecutionFactory` | Builds `ExecutePsop` builders that already carry observability |
+
+Both `A2AAutoConfiguration` and `WorkflowObservabilityAutoConfiguration` are registered in
+`META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports`.
 
 ### Server-side request authorization (TaskAuthorizationProvider)
 
@@ -911,7 +1053,3 @@ public class MyAgentExecutor implements AgentExecutor {
 ```
 
 All other beans (AgentCard, RequestHandler, RestHandler, A2AController, etc.) are auto-configured.
-
-### Workflow automation telemetry
-
-Implement `ControlPoint.workflowAutomated(success)` and `stepAutomated(stepName, success)` to provide the observed terminal automation state. Return `Optional.of(true)` only when the application knows execution proceeded without human intervention, `Optional.of(false)` when intervention occurred, or `Optional.empty()` when the state is unknown. The callbacks run at completion and should be thread-safe. They do not determine execution success. Workflow automation is emitted on the workflow span, terminal log and workflow metrics; step automation is emitted only on the step span and terminal log. These attributes require an observability SDK version that defines them.

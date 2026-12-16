@@ -9,9 +9,9 @@
 | `dev.openan.workflow.engine.core`     | DAG 遍历引擎和上下文组装              |
 | `dev.openan.workflow.engine.model`    | 数据模型（Workflow、Task、Result 等） |
 | `dev.openan.workflow.engine.observability` | 工作流与步骤观测信号上报         |
-| `dev.openan.workflow.engine.registry` | PSOP 加载和 AgentCard 注册            |
-| `dev.openan.workflow.engine.runner`   | 工作流执行入口                        |
-| `dev.openan.workflow.engine.spring`   | Spring Boot 服务端自动配置（starter）      |
+| `dev.openan.workflow.engine.registry` | PSOP 加载、AgentCard 注册与中心执行上报 |
+| `dev.openan.workflow.engine.runner`   | 工作流执行入口、上报与观测辅助        |
+| `dev.openan.workflow.engine.spring`   | Spring Boot 服务端与工作流观测自动配置（starter） |
 | `dev.openan.workflow.engine.util`     | 诊断日志脱敏（SensitiveDataRedactor） |
 
 ---
@@ -57,6 +57,52 @@ ExecutionResult result = ExecutePsop.builder()
 ```
 
 **返回：** `CompletableFuture<ExecutionResult>`
+
+### ExecutionReporter
+
+单个上报源的可选 CloudEvents 上报器。它持有持久化 spool 目录、写入线程和 HTTP 发送线程。上报是尽力而为的：启动、捕获或发送失败不会改变工作流结果或宿主看到的事件。宿主已使用自身账号访问中心时优先使用 `CenterExecutionReporting`；仅当上报源与凭据单独签发时才直接构造 `ExecutionReporter`。
+
+```java
+ExecutionReporter(URI endpoint, String token, String source, Path spool)
+ExecutionReporter(URI endpoint, String token, String source, Path spool, ContentCapture capture)
+ExecutionReporter(URI endpoint, String token, String source, Path spool, ContentCapture capture, HttpClient http)
+ExecutionReporter(URI endpoint, HttpAuthProvider auth, String source, Path spool, ContentCapture capture, HttpClient http)
+
+boolean awaitDelivery(Duration timeout)
+DeliveryStatus awaitDelivery(String executionId, Duration timeout)
+void close()
+```
+
+- `endpoint` 为中心地址（批次发送到 `/api/v1/execution-events`）。非 `localhost`/`127.0.0.1`/`[::1]` 必须使用 HTTPS；HTTP 客户端不得跟随重定向。一个 spool 目录只能属于一个宿主进程。
+- `token` 构造使用静态 Bearer；`HttpAuthProvider` 构造每批请求凭据，并在 401 后允许提供者续期一次。
+- `awaitDelivery(timeout)` 等待全部排队观测被确认并从 spool 移除。`awaitDelivery(executionId, timeout)` 等待单次执行的终态确认，返回 `DeliveryStatus`：`ACKNOWLEDGED`、`PENDING`（超时内未确认，事件留在 spool 待重放）、`REJECTED`（中心永久拒绝该执行）或 `UNAVAILABLE`（start/end 事件未能入队）。
+- `close()` 停止后台线程并给排队事件有限的送达时间。相同 endpoint/source/spool 下事件在重启后仍会重试。
+- 通过 `ExecutePsop.Builder.reporter(...)` 将上报器挂到一次运行。
+- `OPENAN_EXECUTION_SPOOL` 与 `OPENAN_EXECUTION_INSTANCE` 由 `CenterExecutionReporting` 解析；直接构造的上报器使用显式 `spool` 参数。
+
+### ContentCapture
+
+`record ContentCapture(int summaryChars, Set<String> outputKeys)` 选择上报器可发送的任务内容。
+
+| 成员 | 说明 |
+|------|------|
+| `ContentCapture.DISABLED` | 仅状态：`new ContentCapture(0, Set.of())` |
+| `summaries()` / `summaries(int)` | 每任务可读文本，不含结构化输出；无参形式使用 12000 字符预算 |
+| `all()` / `all(int)` | 全部非敏感输出键及可读文本；无参形式使用 12000 字符预算 |
+| `enabled()` | 是否保留任务文本（`summaryChars > 0`） |
+| `outputKeys()` | `null` 表示全部输出键，空集合表示不输出，否则为白名单 |
+| `SUMMARY_FIELD_LIMIT` | 2000 字符，中心顶层 `summary` 上限 |
+
+`summaryChars` 限制在 0..12000。即使进入白名单，敏感凭据字段名也会被拒绝。由于 `outputKeys=null` 会带上全部非敏感结构化输出，需要限制披露的宿主应传显式白名单或使用 `ContentCapture.DISABLED`。自动 `CenterExecutionReporting` 使用 `ContentCapture.summaries()`。
+
+### WorkflowExecutionFactory
+
+```java
+new WorkflowExecutionFactory(Observability observability)
+ExecutePsop.Builder builder()
+```
+
+返回已携带宿主 `Observability` API 的 `ExecutePsop` builder，使工厂创建的每次运行都上报工作流和步骤信号。Spring starter 在 `a2at.observability.enabled=true` 时自动配置该工厂。
 
 ---
 
@@ -145,13 +191,13 @@ handle 再开始 I/O，监听器直接收到 handle 和完整 ReceivedMessage。
 | `clientKeyPath`                 | `String`       | null   | mTLS PKCS#8 PEM/DER 私钥路径                                                                              |
 | `clientKeyPassword`             | `String`       | null   | 加密 PKCS#8 私钥密码                                                                                      |
 | `crlPath`                       | `String`       | null   | HTTP/JSON-RPC 的 X.509 CRL 路径；默认 gRPC runtime 暂不支持并会拒绝启动                                   |
-| `sendTimeoutSeconds`            | `long`         | `600`  | SSE 流超时（默认 10 分钟）                                                                                |
+| `sendTimeoutSeconds`            | `long`         | `600`  | 任务/路由回调预算、SSE 等待与 Notification-T 空闲窗口，单位秒（默认 10 分钟）；`notificationAckTimeoutSeconds` 仅限制首次 ACK 等待 |
 | `notificationAckTimeoutSeconds` | `long`         | `300`  | Notification-T 首个 ACK/事件等待时间（默认 5 分钟）                                                       |
 | `taskPollIntervalMillis`        | `long`         | `20000`| SSE 流中途断开（如网关空闲超时掐流）后的兜底任务轮询间隔（默认 20 秒）。SSE 流存活期间（心跳仍在推送时）不会启动轮询 |
 | `sendExecutorCoreSize`          | `int`          | `4`    | 发送线程池核心线程数                                                                                      |
 | `sendExecutorMaxSize`           | `int`          | `16`   | 发送线程池最大线程数                                                                                      |
 | `sendExecutorQueueCapacity`     | `int`          | `256`  | 发送线程池有界队列容量                                                                                    |
-| `preferredProtocol` | `String` | null | 首选已声明的 AgentCard 协议，使用支持的传输标识，不是厂商名称。 |
+| `preferredProtocol` | `String` | null | 首选已声明的 AgentCard 协议；不区分大小写的取值为 `HTTP+JSON`、`JSONRPC`、`GRPC`（不是厂商名称）。 |
 | `authProvider`                  | `AuthProvider` | null   | 自定义认证提供器                                                                                          |
 | `credentialsConfigPath`         | `String`       | null   | 凭证 JSON 文件路径；显式配置缺失或损坏时启动失败                                                          |
 | `credentialEncryptionKey`       | `String`       | null   | 宿主显式传入凭据解密密钥，不从 LLM .env 加载                                                              |
@@ -362,7 +408,7 @@ public class EventCallback {
 | `STEP_COMPLETE`          | 工作流步骤完成                                                     |
 | `TASK_REQUEST`           | 任务分派给智能体                                                   |
 | `TASK_RESPONSE`          | 收到任务响应                                                       |
-| `TASK_STATUS_CHANGED`    | 任务状态变更（pending → running → success/failed）                 |
+| `TASK_STATUS_CHANGED`    | 已启动任务仅一次终态：`success`、`failed` 或 `cancelled`；`PENDING`/`RUNNING` 不产生事件 |
 | `AGENT_REQUEST`          | 消息发送给智能体                                                   |
 | `AGENT_RESPONSE`         | 收到智能体响应                                                     |
 | `AGENT_STATUS_UPDATE`    | 智能体 SSE 状态更新                                                |
@@ -379,7 +425,7 @@ public class EventCallback {
 | `START`                  | 工作流执行开始                                                     |
 | `COMPLETE`               | 工作流执行成功完成                                                 |
 | `ERROR`                  | 工作流执行失败                                                     |
-| `CLOSE`                  | 引擎客户端已关闭                                                   |
+| `CLOSE`                  | runner 清理结束（`ExecutePsop` 返回前或关闭客户端前发出）          |
 
 ---
 
@@ -414,7 +460,8 @@ static LoadedPsop loadForExecution(String baseUrl, String psopId,
 ```
 
 GET `/api/v1/orchestrate/psop/{psop_id}`。返回 `LoadedPsop(workflow, reportingSource)` record：工作流定义与中心随同一
-认证响应提供的上报身份（`execution_reporting_source`）。
+认证响应提供的上报身份（`execution_reporting_source`）。中心未授权该 PSOP/账号上报时 `reportingSource` 为
+`null`；需要上报时把该 record 传给 `CenterExecutionReporting.forPsop(...)`。
 
 #### search
 
@@ -440,8 +487,7 @@ POST `/api/v1/orchestrate/search`。返回按自然语言意图匹配的工作�
 LoadPsop 的简便重载默认 `sslVerify=true`，使用 JVM 信任库并校验主机名。
 显式传 `false` 时，仅该编排中心 HTTPS 连接跳过证书链和主机名校验，可免配本地 CA 文件联调。
 服务端仍须提供 HTTPS 证书；此开关不绕过 mTLS，也不修改其他客户端或 JVM 的全局 TLS 策略。
-生产环境必须保持验证并配置正确的服务端 SAN 与信任库；本设置不是引擎南向 HTTP/JSON-RPC 的 TLS 策略变更。 连接与读取超时默认均为
-30 秒；可通过 `new LoadPsop.Timeouts(connectTimeout, readTimeout)` 为单次调用设置正值。
+生产环境必须保持验证并配置正确的服务端 SAN 与信任库；本设置不是引擎南向 HTTP/JSON-RPC 的 TLS 策略变更。`load` 默认连接与读取超时均为 30 秒；`search` 默认连接 30 秒、读取 120 秒，因为中心使用语言模型对目录排序。可通过 `new LoadPsop.Timeouts(connectTimeout, readTimeout)` 为单次调用设置正值。
 
 ### OrchestrationAccountAuth
 
@@ -456,11 +502,11 @@ POST /api/v1/auth/token 发送 username/password JSON。共享实例懒登录并
 响应要求非空 access_token、Bearer token_type 和正整数 expires_in。
 登录响应有大小上限；错误及畸形响应不保留原始正文或解析 cause。
 
-LoadPsop 仅在读/搜索返回 401 后调用一次
+LoadPsop 读/搜索与执行上报批次可在 401 后调用一次
 HttpAuthProvider.onUnauthorized(uri, rejectedHeaders)。账号实现只使被拒绝
 的缓存会话失效；外部 Bearer/自定义提供器默认返回 false，不参与自动重试。
 403/服务错误不重试，不重放业务写入，不回退匿名或本地工作流。
-凭据限定在本中心 PSOP API，不跟随重定向。登录与 LoadPsop 传相同 TLS
+账号凭据限定在本中心 PSOP API 与 `/api/v1/execution-events`，不跟随重定向。登录、LoadPsop 与上报传相同 TLS
 策略；HTTP 明文传输密码，部署应优先使用验证对端的 HTTPS。
 
 ### RegistryClient
@@ -499,6 +545,23 @@ Map<String, Object> registerAgentCard(Map<String, Object> agentCard)
 - `fetchAgentCard`：按名称（可选按组织）获取单个 AgentCard
 - `registerAgentCard`：注册 AgentCard
 
+### CenterExecutionReporting
+
+```java
+new CenterExecutionReporting(String baseUrl, HttpAuthProvider auth, TlsPolicy tls)
+new CenterExecutionReporting(String baseUrl, HttpAuthProvider auth, TlsPolicy tls, Path spool)
+new CenterExecutionReporting(String baseUrl, HttpAuthProvider auth, TlsPolicy tls, Path spool, ContentCapture capture)
+
+ExecutionReporter forPsop(LoadPsop.LoadedPsop psop)
+ExecutionReporter activeReporter()
+boolean isEnabled()
+void close()
+```
+
+每个宿主进程一个上报会话，供所有工作流运行共享。它从 `baseUrl` 推导 `/api/v1/execution-events`，复用中心认证与 TLS 策略，并为第一个携带有效上报身份的 PSOP 创建一个 `ExecutionReporter`。当 PSOP 缺少 revision 或上报身份、会话已关闭、身份与已绑定身份不同，`forPsop` 返回 `null`；上报启动失败只记录日志，不会导致运行失败。`isEnabled()` 表示是否已绑定身份；`close()` 关闭上报器。
+
+默认 spool 为 `~/.openan/execution-events`，可由 `OPENAN_EXECUTION_SPOOL` 覆盖，并可用 `OPENAN_EXECUTION_INSTANCE` 增加子目录（先系统属性，后环境变量）。一个目录只属于一个宿主进程。默认捕获策略为 `ContentCapture.summaries()`。认证提供者的 `onUnauthorized` 返回 true 时，上报批次在 401 后重试一次。
+
 ---
 
 ## dev.openan.workflow.engine.core
@@ -516,6 +579,32 @@ WorkflowExecutor executor = new WorkflowExecutor(
         eventCallback, runtimeIntent, lang);
 ExecutionResult result = executor.run().join();
 ```
+
+---
+
+## dev.openan.workflow.engine.observability
+
+### WorkflowObservability
+
+```java
+new WorkflowObservability(Observability observe, Workflow workflow, String executionId)
+StepObservation startStep(WorkflowStep step, int index)
+void finishStep(StepObservation step, boolean success, Throwable error)
+void finishStep(StepObservation step, boolean success, Throwable error, Boolean automated)
+<T> T withStepContext(StepObservation step, Supplier<T> action)
+void withStepContext(StepObservation step, Runnable action)
+void finishWorkflow(boolean success, Throwable error)
+void finishWorkflow(boolean success, Throwable error, Boolean automated)
+```
+
+通过宿主提供的 `Observability` API 创建工作流 span 与各步骤 span，记录 `workflow.duration` / `step.duration`（秒）、`workflow.count` / `step.count` 指标与生命周期日志，并关闭 span。`ExecutePsop.Builder.observability(...)` 提供 `Observability` API，由 `WorkflowExecutor` 为本次运行创建 `WorkflowObservability`；Spring starter 提供 `Observability` 与 `WorkflowExecutionFactory` Bean。传给 SDK 的 span 名为 `workflow` 与 `step.<name>`；实际导出的 OTel 名称和可接受属性由宿主的 Observability SDK 定义。终态自动化属性（`workflow.automated`、`workflow.step.automated`）仅在所固定的 Observability SDK 定义它们时发送；已发布的 `0.0.1-rc.1` 未定义。
+
+### 工作流自动化观测
+
+实现 `ControlPoint.workflowAutomated(success)` 与 `stepAutomated(stepName, success)`，提供观测到的终态自动化状态。
+仅当应用确认执行过程无人工介入时返回 `Optional.of(true)`，发生人工介入时返回 `Optional.of(false)`，状态未知时返回
+`Optional.empty()`。回调在完成时触发，必须线程安全，且不决定执行成功与否。工作流级自动化状态上报到工作流 span、
+终态日志与工作流指标；步骤级自动化状态仅上报到步骤 span 与终态日志。这些属性要求观测 SDK 版本定义相应字段；当前发布的 `observability-sdk:0.0.1-rc.1` 未定义 `workflow.automated` 与 `workflow.step.automated`，对应终态属性更新会被其 SDK 拒绝。
 
 ---
 
@@ -557,7 +646,7 @@ ExecutionResult result = executor.run().join();
 
 ### TaskStatus
 
-任务生命周期状态，用于 `TASK_STATUS_CHANGED` 事件，与 Python SDK 保持跨 SDK 一致性。
+任务生命周期枚举，与 Python SDK 对齐。`TASK_STATUS_CHANGED` 事件只上报终态（`SUCCESS`、`FAILED`、`CANCELLED`）；`PENDING` 与 `RUNNING` 是模型值，不作为事件发出。
 
 | 值          | 字符串        | 说明                 |
 |-------------|---------------|----------------------|
@@ -581,7 +670,7 @@ ExecutionResult result = executor.run().join();
 
 | 字段        | 类型     | 说明                                   |
 |-------------|----------|----------------------------------------|
-| `step`      | `String` | 下一步名称（`"end"` 表示终止）         |
+| `step`      | `String` | 下一步名称，或终止路由 `"end"`、`"retry"`、`"endNode"` |
 | `condition` | `String` | 条件表达式（`"success"`、`"fail"` 等） |
 
 ### TaskRequest / BusinessInput
@@ -730,6 +819,10 @@ getReceivedMessages() 是保留层级的响应来源，getOutputs() 为便利投
 `spring-boot-starter` 模块为 A2A **服务端**（非客户端/工作流侧）提供 Spring Boot 自动配置。在 Spring Boot Web 应用中配置
 `a2at.server.enabled=true` 后，才会将 A2A SDK 服务端组件注册为 Spring Bean。
 
+同一模块还承载客户端/工作流侧的观测自动装配（见 [WorkflowObservabilityAutoConfiguration](#workflowobservabilityautoconfiguration)）：
+配置 `a2at.observability.enabled=true` 后由 starter 启动一个 `ObservabilitySdk`、暴露 `Observability` 并提供
+`WorkflowExecutionFactory`。两部分互相独立，互不注册对方 Bean。
+
 ### A2AProperties
 
 以 `a2at.server` 为前缀的配置属性：
@@ -781,6 +874,23 @@ a2at:
 | `restHandler`       | `RestHandler`                 | REST 协议处理器                                        |
 | `a2aController`     | `A2AController`               | 消息和任务端点的 Spring MVC 控制器                    |
 | `a2aSlashActionAliasController` | `A2ASlashActionAliasController` | 可选的斜杠动作别名公共控制器                    |
+
+### WorkflowObservabilityAutoConfiguration
+
+当 `a2at.observability.enabled=true` 且 classpath 存在 `ObservabilitySdk` 时启用。所有 Bean 均为 `@ConditionalOnMissingBean`，宿主可自行覆盖：
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `a2at.observability.enabled` | `false` | 启用自动工作流与步骤观测 |
+| `a2at.observability.service-name` | `workflow-engine` | 传给 `ObservabilitySdk.start(...)` 的服务名 |
+
+| Bean | 类型 | 用途 |
+|------|------|------|
+| `observabilitySdk` | `ObservabilitySdk` | 整个应用启动一次，关闭时释放 |
+| `observability` | `Observability` | `sdk.observe()`，注入引擎 |
+| `workflowExecutionFactory` | `WorkflowExecutionFactory` | 构建已携带观测能力的 `ExecutePsop` Builder |
+
+`A2AAutoConfiguration` 与 `WorkflowObservabilityAutoConfiguration` 均注册在 `META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports`。
 
 ### 服务端请求鉴权（TaskAuthorizationProvider）
 
@@ -853,10 +963,3 @@ public class MyAgentExecutor implements AgentExecutor {
 ```
 
 其余 Bean（AgentCard、RequestHandler、RestHandler、A2AController 等）均自动配置。
-
-### 工作流自动化观测
-
-实现 `ControlPoint.workflowAutomated(success)` 与 `stepAutomated(stepName, success)`，提供观测到的终态自动化状态。
-仅当应用确认执行过程无人工介入时返回 `Optional.of(true)`，发生人工介入时返回 `Optional.of(false)`，状态未知时返回
-`Optional.empty()`。回调在完成时触发，必须线程安全，且不决定执行成功与否。工作流级自动化状态上报到工作流 span、
-终态日志与工作流指标；步骤级自动化状态仅上报到步骤 span 与终态日志。这些属性要求观测 SDK 版本支持相应定义。
