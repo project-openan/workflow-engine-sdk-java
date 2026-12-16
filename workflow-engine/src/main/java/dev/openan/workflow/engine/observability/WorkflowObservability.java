@@ -92,7 +92,7 @@ public final class WorkflowObservability {
             success ? "success" : "failed",
             "gen_ai.agent.name",
             step.ownerAgent);
-    observe.metric("step.duration", elapsedMillis(step.startedNanos), metricAttributes);
+    observe.metric("step.duration", elapsedSeconds(step.startedNanos), metricAttributes);
     observe.metric("step.count", 1, metricAttributes);
     step.span.close();
   }
@@ -138,7 +138,7 @@ public final class WorkflowObservability {
     metric.put("workflow.type", workflowType);
     metric.put("workflow.status", status);
     if (automated != null) metric.put("workflow.automated", automated);
-    observe.metric("workflow.duration", elapsedMillis(workflowStartedNanos), metric);
+    observe.metric("workflow.duration", elapsedSeconds(workflowStartedNanos), metric);
     observe.metric("workflow.count", 1, metric);
     workflowSpan.close();
   }
@@ -194,8 +194,12 @@ public final class WorkflowObservability {
     return value == null || value.isBlank() ? fallback : value;
   }
 
-  private static long elapsedMillis(long startedNanos) {
-    return java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos);
+  private static double elapsedSeconds(long startedNanos) {
+    return nanosToSeconds(System.nanoTime() - startedNanos);
+  }
+
+  static double nanosToSeconds(long nanos) {
+    return nanos / 1_000_000_000.0;
   }
 
   /** A step span and its timing state. */

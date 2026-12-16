@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -53,6 +53,12 @@ import org.mockito.ArgumentCaptor;
  * Observability/ObservationSpan doubles, so no telemetry backend is involved.
  */
 class WorkflowObservabilityTest {
+
+  @Test
+  void durationConvertsNanosecondsToFractionalSeconds() {
+    assertEquals(1.25, WorkflowObservability.nanosToSeconds(1_250_000_000L));
+    assertEquals(0.0005, WorkflowObservability.nanosToSeconds(500_000L));
+  }
 
   @Test
   void terminalAutomationStateIsReportedOnWorkflowAndStepSignals() {
@@ -227,7 +233,7 @@ class WorkflowObservabilityTest {
             eq(attributes.getValue()),
             eq(stepSpan));
     ArgumentCaptor<Map<String, Object>> metricAttributes = mapCaptor();
-    verify(observe).metric(eq("step.duration"), anyLong(), metricAttributes.capture());
+    verify(observe).metric(eq("step.duration"), anyDouble(), metricAttributes.capture());
     verify(observe).metric(eq("step.count"), eq(1), metricAttributes.capture());
     assertContainsAll(
         Map.of("workflow.step.status", "success", "gen_ai.agent.name", "City1 Agent"),
@@ -354,7 +360,7 @@ class WorkflowObservabilityTest {
             eq(attributes.getValue()),
             eq(workflowSpan));
     ArgumentCaptor<Map<String, Object>> metric = mapCaptor();
-    verify(observe).metric(eq("workflow.duration"), anyLong(), metric.capture());
+    verify(observe).metric(eq("workflow.duration"), anyDouble(), metric.capture());
     verify(observe).metric(eq("workflow.count"), eq(1), metric.capture());
     assertEquals(
         Map.of("workflow.type", "spn-diagnosis", "workflow.status", "completed"),
