@@ -283,7 +283,7 @@ auto-configuration below) and supplies `sdk.observe()` through `ExecutePsop.Buil
 into `workflow` and `step.<name>` spans plus `workflow.duration`/`step.duration` (seconds), `workflow.count`/`step.count`
 and lifecycle logs, and propagates step trace context. Terminal automation state from
 `ControlPoint.workflowAutomated`/`stepAutomated` is sent as `workflow.automated`/`workflow.step.automated` only when the
-Observability SDK release defines those attributes; the currently published `0.0.1-rc.1` does not. The
+Observability SDK release defines those attributes; this release pins `observability-sdk:1.0.0`, while older `0.0.1-rc.1` does not. The
 spring-boot-starter can auto-configure the SDK, the `Observability` bean and `WorkflowExecutionFactory` when
 `a2at.observability.enabled=true`.
 
@@ -431,7 +431,7 @@ sequenceDiagram
 ## 9. Dependencies
 
 workflow-engine uses A2A Java `1.2.0.Final` (REST/JSON-RPC/gRPC), a matching gRPC runtime,
-`net.openan.a2a-t.sdk:a2a-t-core:1.1.1`, `net.openan:observability-sdk:0.0.1-rc.1` (pulled in transitively for
+`net.openan.a2a-t.sdk:a2a-t-core:1.1.1`, `net.openan:observability-sdk:1.0.0` (pulled in transitively for
 observability reporting by `ExecutePsop` and `WorkflowExecutionFactory`), Jackson and SLF4J, with Lombok at provided
 scope. Execution reporting uses the JDK HTTP client, a durable local spool and the center's
 `POST /api/v1/execution-events` endpoint; it adds no third-party transport dependency. Pure engine consumers do not transitively receive A2A-T

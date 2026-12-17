@@ -77,8 +77,9 @@ Compared with 0.1.2:
   `workflow` and `step.<name>`, `workflow.duration`/`step.duration` (reported in seconds),
   `workflow.count`/`step.count` metrics and lifecycle logs, with workflow name/session attributes and propagated
   step trace context. `ExecutePsop.Builder.observability(...)` and `WorkflowExecutionFactory` inject the API, and
-  `ControlPoint.workflowAutomated`/`stepAutomated` report the terminal automation state. Those two attributes
-  need an Observability SDK release that defines them; the currently published `0.0.1-rc.1` does not.
+  `ControlPoint.workflowAutomated`/`stepAutomated` report the terminal automation state. `observability-sdk`
+  dependency is updated to 1.0.0 for the release. Those two attributes
+  are defined by `observability-sdk:1.0.0`; older `0.0.1-rc.1` does not define them.
 - Spring server fixes: task-list query parameters are bound explicitly and the reactor compiles with
   `-parameters`, so `GET /tasks` works on Spring Framework 6.1; the agent executor pool is matched by bean name
   `agentExecutorPool`, so a host `ExecutorService` bean no longer suppresses it or causes ambiguous injection.

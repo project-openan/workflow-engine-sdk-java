@@ -56,7 +56,7 @@
         <protobuf.java.util.version>4.35.0</protobuf.java.util.version>
         <!-- Published A2A-T SDK release from Maven Central. -->
         <a2a.t.sdk.version>1.1.1</a2a.t.sdk.version>
-        <observability.sdk.version>0.0.1-rc.1</observability.sdk.version>
+        <observability.sdk.version>1.0.0</observability.sdk.version>
         <lombok.version>1.18.38</lombok.version>
         <jackson.version>2.22.0</jackson.version>
         <slf4j.version>2.0.18</slf4j.version>

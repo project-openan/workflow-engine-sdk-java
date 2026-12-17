@@ -597,14 +597,14 @@ void finishWorkflow(boolean success, Throwable error)
 void finishWorkflow(boolean success, Throwable error, Boolean automated)
 ```
 
-通过宿主提供的 `Observability` API 创建工作流 span 与各步骤 span，记录 `workflow.duration` / `step.duration`（秒）、`workflow.count` / `step.count` 指标与生命周期日志，并关闭 span。`ExecutePsop.Builder.observability(...)` 提供 `Observability` API，由 `WorkflowExecutor` 为本次运行创建 `WorkflowObservability`；Spring starter 提供 `Observability` 与 `WorkflowExecutionFactory` Bean。传给 SDK 的 span 名为 `workflow` 与 `step.<name>`；实际导出的 OTel 名称和可接受属性由宿主的 Observability SDK 定义。终态自动化属性（`workflow.automated`、`workflow.step.automated`）仅在所固定的 Observability SDK 定义它们时发送；已发布的 `0.0.1-rc.1` 未定义。
+通过宿主提供的 `Observability` API 创建工作流 span 与各步骤 span，记录 `workflow.duration` / `step.duration`（秒）、`workflow.count` / `step.count` 指标与生命周期日志，并关闭 span。`ExecutePsop.Builder.observability(...)` 提供 `Observability` API，由 `WorkflowExecutor` 为本次运行创建 `WorkflowObservability`；Spring starter 提供 `Observability` 与 `WorkflowExecutionFactory` Bean。传给 SDK 的 span 名为 `workflow` 与 `step.<name>`；实际导出的 OTel 名称和可接受属性由宿主的 Observability SDK 定义。终态自动化属性（`workflow.automated`、`workflow.step.automated`）仅在所固定的 Observability SDK 定义它们时发送；本版本固定 `observability-sdk:1.0.0`，已定义这些属性；旧版 `0.0.1-rc.1` 未定义。
 
 ### 工作流自动化观测
 
 实现 `ControlPoint.workflowAutomated(success)` 与 `stepAutomated(stepName, success)`，提供观测到的终态自动化状态。
 仅当应用确认执行过程无人工介入时返回 `Optional.of(true)`，发生人工介入时返回 `Optional.of(false)`，状态未知时返回
 `Optional.empty()`。回调在完成时触发，必须线程安全，且不决定执行成功与否。工作流级自动化状态上报到工作流 span、
-终态日志与工作流指标；步骤级自动化状态仅上报到步骤 span 与终态日志。这些属性要求观测 SDK 版本定义相应字段；当前发布的 `observability-sdk:0.0.1-rc.1` 未定义 `workflow.automated` 与 `workflow.step.automated`，对应终态属性更新会被其 SDK 拒绝。
+终态日志与工作流指标；步骤级自动化状态仅上报到步骤 span 与终态日志。这些属性由本版本固定的 `observability-sdk:1.0.0` 定义；旧版 `observability-sdk:0.0.1-rc.1` 未定义 `workflow.automated` 与 `workflow.step.automated`，对应终态属性更新会被其 SDK 拒绝。
 
 ---
 

@@ -250,7 +250,7 @@ CloudEvents 写入按宿主隔离的持久化 spool（默认 `~/.openan/executio
 `WorkflowExecutionFactory` 注入 `sdk.observe()`。`WorkflowObservability` 为每次运行创建 `workflow` 与
 `step.<name>` span，记录 `workflow.duration`/`step.duration`（秒）、`workflow.count`/`step.count` 与生命周期日志，
 并传播步骤 trace 上下文。`ControlPoint.workflowAutomated`/`stepAutomated` 的终态自动化状态仅在 Observability SDK
-版本定义 `workflow.automated`/`workflow.step.automated` 时发送；当前发布的 `0.0.1-rc.1` 未定义。`spring-boot-starter`
+版本定义 `workflow.automated`/`workflow.step.automated` 时发送；本版本固定 `observability-sdk:1.0.0`，已定义这些属性；旧版 `0.0.1-rc.1` 未定义。`spring-boot-starter`
 在 `a2at.observability.enabled=true` 时可自动装配该 SDK、`Observability` Bean 与 `WorkflowExecutionFactory`。
 
 ---
@@ -381,7 +381,7 @@ sequenceDiagram
 ## 9. 依赖
 
 workflow-engine：A2A Java `1.2.0.Final`（REST/JSON-RPC/gRPC）、匹配的 gRPC runtime、
-`net.openan.a2a-t.sdk:a2a-t-core:1.1.1`、`net.openan:observability-sdk:0.0.1-rc.1`（随引擎传递引入，供 `ExecutePsop` 与
+`net.openan.a2a-t.sdk:a2a-t-core:1.1.1`、`net.openan:observability-sdk:1.0.0`（随引擎传递引入，供 `ExecutePsop` 与
 `WorkflowExecutionFactory` 上报观测）、Jackson、SLF4J，另以 provided 作用域使用 Lombok。执行上报使用 JDK HTTP 客户端、本地持久化
 spool 与中心的 `POST /api/v1/execution-events`，不引入第三方传输依赖。纯引擎消费者不会传递引入 A2A-T client/server、LLM、prompt 或
 resources。宿主智能体显式依赖 a2a-t-client，校验接收内容的被调度智能体服务另依赖 a2a-t-server。`spring-boot-starter` 模块在此之上
