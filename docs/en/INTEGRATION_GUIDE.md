@@ -178,7 +178,7 @@ try {
 ```
 
 The Observability SDK is published to Maven Central. Maven resolves
-`net.openan:observability-sdk:0.0.1-rc.1` during normal dependency resolution.
+`net.openan:observability-sdk:1.0.0` during normal dependency resolution.
 The host owns the `ObservabilitySdk` lifecycle; the engine receives only `sdk.observe()`.
 The workflow-engine dependency uses the OTLP/gRPC exporter and does not include the HTTP/
 protobuf sender. Keep the default `grpc` protocol (or set `OTEL_EXPORTER_OTLP_PROTOCOL=grpc`).
@@ -868,8 +868,8 @@ defaults to `workflow-engine`, and the starter registers `ObservabilitySdk`, `Ob
 Implement `ControlPoint.workflowAutomated(success)` and `stepAutomated(stepName, success)` to report the observed
 terminal automation state (`Optional<Boolean>`). The callbacks do not decide execution success. Workflow automation is
 emitted on the workflow span, terminal log and workflow metrics; step automation only on the step span and terminal log.
-These two attributes need an Observability SDK release that defines `workflow.automated`/`workflow.step.automated`; the
-currently published `observability-sdk:0.0.1-rc.1` does not, so its SDK rejects those terminal attribute updates.
+These two attributes are defined by `observability-sdk:1.0.0`, which this release pins; older
+`observability-sdk:0.0.1-rc.1` does not define them, so its SDK rejects those terminal attribute updates.
 
 ## 16. Interface Reference
 

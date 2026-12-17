@@ -171,7 +171,7 @@ try {
 ```
 
 Observability SDK 已发布到 Maven Central，Maven 在常规依赖解析中即可拉取
-`net.openan:observability-sdk:0.0.1-rc.1`。宿主持有 `ObservabilitySdk` 的生命周期；引擎只接收 `sdk.observe()`。
+`net.openan:observability-sdk:1.0.0`。宿主持有 `ObservabilitySdk` 的生命周期；引擎只接收 `sdk.observe()`。
 workflow-engine 依赖使用 OTLP/gRPC exporter，不含 HTTP/protobuf sender。保持默认 `grpc` 协议
 （或设置 `OTEL_EXPORTER_OTLP_PROTOCOL=grpc`）。
 
@@ -768,7 +768,7 @@ try {
 
 Spring starter 在 `a2at.observability.enabled=true` 时可自动配置该路径：`a2at.observability.service-name` 默认为 `workflow-engine`，并注册 `ObservabilitySdk`、`Observability` 与 `builder()` 已携带观测能力的 `WorkflowExecutionFactory`。
 
-实现 `ControlPoint.workflowAutomated(success)` 与 `stepAutomated(stepName, success)` 上报观测到的终态自动化状态（`Optional<Boolean>`）。回调不决定执行成功与否。工作流级自动化状态上报到工作流 span、终态日志与工作流指标；步骤级自动化状态仅上报到步骤 span 与终态日志。这两个属性需要定义 `workflow.automated`/`workflow.step.automated` 的 Observability SDK 版本；当前发布的 `observability-sdk:0.0.1-rc.1` 未定义，其 SDK 会拒绝对应终态属性更新。
+实现 `ControlPoint.workflowAutomated(success)` 与 `stepAutomated(stepName, success)` 上报观测到的终态自动化状态（`Optional<Boolean>`）。回调不决定执行成功与否。工作流级自动化状态上报到工作流 span、终态日志与工作流指标；步骤级自动化状态仅上报到步骤 span 与终态日志。这两个属性需要定义 `workflow.automated`/`workflow.step.automated` 的 Observability SDK 版本；本版本固定 `observability-sdk:1.0.0`，已定义这些属性；旧版 `observability-sdk:0.0.1-rc.1` 未定义，其 SDK 会拒绝对应终态属性更新。
 
 ## 16. 接口一览
 

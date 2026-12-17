@@ -664,11 +664,11 @@ creates a `WorkflowObservability` for the run. The Spring starter provides `Obse
 `WorkflowExecutionFactory` beans. The span names passed to the SDK are `workflow` and
 `step.<name>`; exported OTel names and accepted attributes are defined by the host's Observability SDK. Terminal
 automation attributes (`workflow.automated`, `workflow.step.automated`) are sent only when the pinned Observability SDK
-defines them; the published `0.0.1-rc.1` does not.
+defines them; this release pins `observability-sdk:1.0.0`, while older `0.0.1-rc.1` does not.
 
 ### Workflow automation telemetry
 
-Implement `ControlPoint.workflowAutomated(success)` and `stepAutomated(stepName, success)` to provide the observed terminal automation state. Return `Optional.of(true)` only when the application knows execution proceeded without human intervention, `Optional.of(false)` when intervention occurred, or `Optional.empty()` when the state is unknown. The callbacks run at completion and should be thread-safe. They do not determine execution success. Workflow automation is emitted on the workflow span, terminal log and workflow metrics; step automation is emitted only on the step span and terminal log. These attributes require an observability SDK release that defines them; the currently published `observability-sdk:0.0.1-rc.1` does not define `workflow.automated` or `workflow.step.automated`, so its SDK rejects those terminal attribute updates.
+Implement `ControlPoint.workflowAutomated(success)` and `stepAutomated(stepName, success)` to provide the observed terminal automation state. Return `Optional.of(true)` only when the application knows execution proceeded without human intervention, `Optional.of(false)` when intervention occurred, or `Optional.empty()` when the state is unknown. The callbacks run at completion and should be thread-safe. They do not determine execution success. Workflow automation is emitted on the workflow span, terminal log and workflow metrics; step automation is emitted only on the step span and terminal log. These attributes are defined by `observability-sdk:1.0.0`, which this release pins; older `0.0.1-rc.1` does not define `workflow.automated` or `workflow.step.automated`, so its SDK rejects those terminal attribute updates.
 
 ---
 
