@@ -162,12 +162,47 @@ jobs:
             found { print }
           ' CHANGELOG.md)
           HEADER="Released to Maven Central as net.openan.workflow.sdk:*:${VERSION}."
+          COORDS=$(cat <<EOF
+          ## Maven coordinates
+
+          Add the engine to a Maven project:
+
+          \`\`\`xml
+          <dependency>
+            <groupId>net.openan.workflow.sdk</groupId>
+            <artifactId>workflow-engine</artifactId>
+            <version>${VERSION}</version>
+          </dependency>
+          \`\`\`
+
+          Spring Boot applications use the starter instead:
+
+          \`\`\`xml
+          <dependency>
+            <groupId>net.openan.workflow.sdk</groupId>
+            <artifactId>spring-boot-starter</artifactId>
+            <version>${VERSION}</version>
+          </dependency>
+          \`\`\`
+
+          Gradle: \`implementation("net.openan.workflow.sdk:workflow-engine:${VERSION}")\` or
+          \`implementation("net.openan.workflow.sdk:spring-boot-starter:${VERSION}")\`.
+
+          The parent POM is \`net.openan.workflow.sdk:workflow-engine-parent:${VERSION}\`. The engine depends on
+          observability-sdk-java 1.0.0 and A2A-T SDK 1.1.1; Maven resolves them from Maven Central, so no
+          local SDK build is required.
+          EOF
+          )
           if [ -n "$NOTES" ]; then
             BODY="${HEADER}
 
+          ${COORDS}
+
           ${NOTES}"
           else
-            BODY="$HEADER"
+            BODY="${HEADER}
+
+          ${COORDS}"
           fi
           gh release create "${GITHUB_REF_NAME}" --verify-tag \
             --title "${GITHUB_REF_NAME}" --notes "$BODY"
